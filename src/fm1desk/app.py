@@ -2,7 +2,8 @@
 
 Passthrough and PC only in the header, a transport (to start, play, stop, record) with a clock,
 a Takes list, the Take lane showing the chosen Take's waveform (click to seek) or the Take being recorded, and a
-stereo meter of the Synth audio.
+stereo meter of the Synth audio. Beside Record, Keep saves the Rewind (the last minutes, captured all the time)
+as a Take.
 """
 
 from __future__ import annotations
@@ -10,12 +11,13 @@ from __future__ import annotations
 import signal
 import sys
 import threading
+import time
 from pathlib import Path
 
 from datetime import datetime
 
 from PyQt6.QtCore import QFile, QFileSystemWatcher, QProcess, QSettings, Qt, QTimer, QUrl, pyqtSignal
-from PyQt6.QtGui import QCloseEvent, QDesktopServices, QKeySequence, QShortcut
+from PyQt6.QtGui import QActionGroup, QCloseEvent, QDesktopServices, QKeySequence, QShortcut
 from PyQt6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PyQt6.QtWidgets import (
     QApplication, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget,
@@ -24,8 +26,10 @@ from PyQt6.QtWidgets import (
 
 from . import settings as synth_settings
 from .firmware import read_firmware
+from .midi import SynthLink
+from .rewind import DEFAULT_MINUTES, WINDOW_CHOICES, Rewind, keep, rewind_folder
 from .synth import SynthSource, detect_synth
-from .takes import RenameError, Take, list_takes, rename_take, takes_folder
+from .takes import RenameError, Take, list_takes, midi_path, rename_take, takes_folder
 from .waveform import PeakTrail, channel_peaks, wav_columns
 from .widgets import STYLE, StereoMeter, TimeDisplay, WaveformView, db_text
 
@@ -33,6 +37,7 @@ PASSTHROUGH_LATENCY_MS = 10
 POLL_MS = 1500
 METER_TICK_MS = 30
 TRAIL_COLUMNS_PER_SECOND = 20
+PRUNE_MS = 5000
 
 
 class Window(QMainWindow):
@@ -42,6 +47,8 @@ class Window(QMainWindow):
     firmware_known = pyqtSignal(object, str)
     # (path, columns, seconds) from the waveform worker thread
     take_drawn = pyqtSignal(object, object, float)
+    # (path or None, error text) from the Keep worker thread
+    kept = pyqtSignal(object, str)
 
     def __init__(self) -> None:
         super().__init__()
@@ -55,6 +62,17 @@ class Window(QMainWindow):
         self.last_take: Path | None = None
         self._levels = [0.0, 0.0]
         self._midi_busy = False
+        self.link: SynthLink | None = None
+
+        # The Rewind: on unless turned off; turning it off forgets what it held.
+        self.rewind_on = self.settings.value("rewind", True, bool)
+        minutes = self.settings.value("rewind_minutes", DEFAULT_MINUTES, int)
+        self.rewind = Rewind(rewind_folder(), minutes * 60)
+        if not self.rewind_on:
+            self.rewind.clear()
+        self.rewind_error = ""
+        self._keeping = False
+        self.kept.connect(self._kept)
 
         # Header: what is connected, and the two routing switches.
         title = QLabel("FM1 DESK")
@@ -96,6 +114,15 @@ class Window(QMainWindow):
         self.record_btn = self._transport("●", "Record a Take (R)", self._record_clicked)
         self.record_btn.setObjectName("rec")
         self.record_btn.setCheckable(True)
+        self.keep_btn = QPushButton("Keep")
+        self.keep_btn.setObjectName("keep")
+        self.keep_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.keep_btn.clicked.connect(self._keep_clicked)
+        self.keep_menu_btn = QPushButton("▾")
+        self.keep_menu_btn.setObjectName("keepmenu")
+        self.keep_menu_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.keep_menu_btn.setToolTip("Rewind on or off, and how much it keeps")
+        self.keep_menu_btn.clicked.connect(self._keep_menu)
         self.time = TimeDisplay()
         self.take_name = QLabel("No Take yet")
         self.take_length = QLabel("")
@@ -114,6 +141,12 @@ class Window(QMainWindow):
         transport.setContentsMargins(10, 8, 10, 8)
         for btn in (self.start_btn, self.play_btn, self.stop_btn, self.record_btn):
             transport.addWidget(btn)
+        transport.addSpacing(6)
+        keep_pair = QHBoxLayout()
+        keep_pair.setSpacing(0)
+        keep_pair.addWidget(self.keep_btn)
+        keep_pair.addWidget(self.keep_menu_btn)
+        transport.addLayout(keep_pair)
         transport.addSpacing(10)
         transport.addWidget(self.time)
         transport.addSpacing(10)
@@ -185,11 +218,14 @@ class Window(QMainWindow):
         QShortcut(QKeySequence(Qt.Key.Key_Space), self, activated=self._play_pause)
         QShortcut(QKeySequence(Qt.Key.Key_R), self, activated=self._record_shortcut)
         QShortcut(QKeySequence(Qt.Key.Key_Home), self, activated=self._to_start)
+        QShortcut(QKeySequence(Qt.Key.Key_K), self, activated=self._keep_clicked)
 
         self._poll = QTimer(self, interval=POLL_MS, timeout=self._check_synth)
         self._poll.start()
         self._meter_timer = QTimer(self, interval=METER_TICK_MS, timeout=self._tick)
         self._meter_timer.start()
+        self._prune_timer = QTimer(self, interval=PRUNE_MS, timeout=self._prune)
+        self._prune_timer.start()
         self._fill_take_list()
         self._load_newest_take()
         self._check_synth()
@@ -207,20 +243,32 @@ class Window(QMainWindow):
     def _check_synth(self) -> None:
         found = detect_synth()
         if found == self.synth:
+            if found is not None and self.link is None:
+                self._connect_midi()  # the MIDI port can show up after the audio
             return
         if self.synth is not None:
             self._synth_lost()
         self.synth = found
         if found is not None:
+            self._rewind_retry()
             self._start_capture()
             if self.passthrough_btn.isChecked():
                 self._start_passthrough()
-            self._ask_synth(None)
+            self._connect_midi()
         self._refresh()
+
+    def _connect_midi(self) -> None:
+        self.link = SynthLink.connect()
+        if self.link is not None:
+            self._ask_synth(None)
 
     def _synth_lost(self) -> None:
         if self.take is not None:
             self._finish_take(cut_short=True)
+        self.rewind.end_run()
+        if self.link is not None:
+            self.link.close()
+            self.link = None
         self._stop(self.capture)
         self._stop(self.loopback)
         self.capture = self.loopback = None
@@ -251,6 +299,11 @@ class Window(QMainWindow):
             self.take.write(chunk)
             assert self.trail is not None
             self.trail.add(chunk)
+        if self.rewind_on and not self.rewind_error:
+            try:
+                self.rewind.write_audio(chunk, self.synth.rate, self.synth.channels)
+            except OSError as e:
+                self._rewind_failed(e)
 
     def _capture_ended(self) -> None:
         if self.sender() is self.capture:  # not a stop we asked for
@@ -282,25 +335,26 @@ class Window(QMainWindow):
         self._ask_synth(synth_settings.USB_FIXED if on else synth_settings.USB_MASTER)
 
     def _ask_synth(self, write: int | None) -> None:
-        """Read (write=None) or set USB LEVEL off the UI thread; amidi waits for the reply."""
+        """Read (write=None) or set USB LEVEL off the UI thread; the exchange waits for the reply."""
         if self._midi_busy:
             return
         self._midi_busy = True
         self.pc_only_btn.setEnabled(False)
 
+        link = self.link
+
         def work() -> None:
-            # One amidi call at a time: the Synth's MIDI port opens to one program only.
+            # One request at a time, so each reply is matched to its request.
             try:
-                port = synth_settings.find_port()
-                if port is None:
+                if link is None:
                     raise synth_settings.SettingsError("the Synth's MIDI port was not found")
                 if write is None:  # on connect: which firmware, then USB LEVEL
                     try:
-                        self.firmware_known.emit(read_firmware(port).label, "")
+                        self.firmware_known.emit(read_firmware(link).label, "")
                     except synth_settings.SettingsError as e:
                         self.firmware_known.emit(None, str(e))
-                value = (synth_settings.read_usb_level(port) if write is None
-                         else synth_settings.write_usb_level(port, write))
+                value = (synth_settings.read_usb_level(link) if write is None
+                         else synth_settings.write_usb_level(link, write))
                 self.usb_level_known.emit(value, "")
             except synth_settings.SettingsError as e:
                 self.usb_level_known.emit(None, str(e))
@@ -352,12 +406,133 @@ class Window(QMainWindow):
 
     def _finish_take(self, cut_short: bool) -> None:
         assert self.take is not None
+        self._drain_midi()
         path = self.take.close()
         self.take = self.trail = None
         if cut_short:
             self.note.setText(f"{path.name} was cut short: the Synth was unplugged. What was recorded is saved.")
         self._fill_take_list()
         self._load_take(path)
+
+    # Synth MIDI, the Rewind and Keep ---------------------------------------------
+
+    def _drain_midi(self) -> None:
+        if self.link is None:
+            return
+        for when, message in self.link.drain():
+            if self.take is not None:
+                self.take.add_midi(when, message)
+            if self.rewind_on and not self.rewind_error:
+                try:
+                    self.rewind.write_midi(when, message)
+                except OSError as e:
+                    self._rewind_failed(e)
+
+    def _prune(self) -> None:
+        if self.rewind_on and not self.rewind_error:
+            try:
+                self.rewind.prune()
+            except OSError as e:
+                self._rewind_failed(e)
+
+    def _rewind_failed(self, error: OSError) -> None:
+        self.rewind_error = error.strerror or str(error)
+        self.rewind.close()
+        self.note.setText(
+            f"The Rewind stopped: {self.rewind_error}. Record and Passthrough go on; Keep still saves "
+            "what the Rewind held. It tries again when the Synth is plugged in or the app restarts."
+        )
+        self._refresh()
+
+    def _rewind_retry(self) -> None:
+        if self.rewind_error:
+            self.rewind_error = ""
+            self.rewind = Rewind(rewind_folder(), self.rewind.window)
+
+    def _keep_clicked(self) -> None:
+        if not self.rewind_on or self._keeping:
+            return
+        self._drain_midi()
+        plan = self.rewind.plan_keep()
+        if plan is None:
+            return
+        self._keeping = True
+        self.note.setText(f"Keeping the last {_clock(plan.end - plan.start)}…")
+        self._refresh()
+
+        def work() -> None:
+            try:
+                self.kept.emit(keep(plan, takes_folder()), "")
+            except OSError as e:
+                self.kept.emit(None, e.strerror or str(e))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _kept(self, path: Path | None, error: str) -> None:
+        self._keeping = False
+        if path is None:
+            self.note.setText(f"Keep failed: {error}")
+        else:
+            self.note.setText(f"Kept as {path.name}.")
+            self._fill_take_list()
+            if self.take is None:
+                self._load_take(path)
+        self._refresh()
+
+    def _keep_menu(self) -> None:
+        menu = QMenu(self)
+        on = menu.addAction("Rewind on")
+        on.setCheckable(True)
+        on.setChecked(self.rewind_on)
+        on.setToolTip("Captures the last minutes all the time, so Keep can save them")
+        on.toggled.connect(self._rewind_toggled)
+        menu.addSection("Keep the last")
+        group = QActionGroup(menu)
+        minutes_now = round(self.rewind.window / 60)
+        for minutes in WINDOW_CHOICES:
+            choice = menu.addAction(f"{minutes} min")
+            choice.setCheckable(True)
+            choice.setChecked(minutes == minutes_now)
+            choice.setEnabled(self.rewind_on)
+            group.addAction(choice)
+            choice.triggered.connect(lambda _=False, m=minutes: self._window_chosen(m))
+        hint = menu.addAction("A shorter choice deletes the oldest part now.")
+        hint.setEnabled(False)
+        menu.exec(self.keep_menu_btn.mapToGlobal(self.keep_menu_btn.rect().bottomLeft()))
+
+    def _rewind_toggled(self, on: bool) -> None:
+        self.rewind_on = on
+        self.settings.setValue("rewind", on)
+        if not on:
+            self.rewind.clear()
+            self.rewind_error = ""
+            self.note.setText("Rewind off: what it held is deleted.")
+        else:
+            self._rewind_retry()
+            self.note.setText("Rewind on: Keep saves the last minutes.")
+        self._refresh()
+
+    def _window_chosen(self, minutes: int) -> None:
+        self.settings.setValue("rewind_minutes", minutes)
+        self.rewind.set_window(minutes * 60)
+        self._refresh()
+
+    def _show_keep(self) -> None:
+        held = self.rewind.held() if self.rewind_on else 0.0
+        if not self.rewind_on:
+            text, tip = "Rewind off", "Turn the Rewind on from the ▾ menu"
+        elif self._keeping:
+            text, tip = "Keeping…", "Saving the Rewind as a Take"
+        elif held > 0:
+            text, tip = f"Keep {_clock(held)}", f"Save the last {_clock(held)} as a Take (K)"
+        elif self.rewind_error:
+            text, tip = "Rewind stopped", self.rewind_error
+        else:
+            text, tip = "Keep", "The Rewind holds nothing yet"
+        if self.keep_btn.text() != text:
+            self.keep_btn.setText(text)
+            self.keep_btn.setToolTip(tip)
+        self.keep_btn.setEnabled(self.rewind_on and not self._keeping and held > 0)
 
     # Takes: the list, drawing and playback --------------------------------------
 
@@ -375,7 +550,8 @@ class Window(QMainWindow):
         self.take_list.clear()
         for t in list_takes(folder, skip=recording):
             when = datetime.fromtimestamp(t.modified).strftime("%d %b %H:%M")
-            item = QListWidgetItem(f"{t.path.stem}\n{_clock(t.seconds)}  ·  {when}")
+            midi = "  ·  MIDI" if t.has_midi else ""
+            item = QListWidgetItem(f"{t.path.stem}\n{_clock(t.seconds)}  ·  {when}{midi}")
             item.setData(Qt.ItemDataRole.UserRole, str(t.path))
             item.setToolTip(str(t.path))
             self.take_list.addItem(item)
@@ -461,9 +637,12 @@ class Window(QMainWindow):
             self.lane.show_take([], "")
             self.take_name.setText("No Take selected")
             self.take_length.setText("")
-        result = QFile.moveToTrash(str(path))  # PyQt6 returns (ok, path in trash)
-        if not (result[0] if isinstance(result, tuple) else result):
-            QMessageBox.warning(self, "Delete Take", f"Could not move {path.name} to the trash.")
+        for file in (path, midi_path(path)):  # the Take's audio and its Synth MIDI go together
+            if file != path and not file.exists():
+                continue
+            result = QFile.moveToTrash(str(file))  # PyQt6 returns (ok, path in trash)
+            if not (result[0] if isinstance(result, tuple) else result):
+                QMessageBox.warning(self, "Delete Take", f"Could not move {file.name} to the trash.")
         self._fill_take_list()
         self._refresh()
 
@@ -552,8 +731,11 @@ class Window(QMainWindow):
         self.play_btn.setEnabled(has_take)
         self.start_btn.setEnabled(has_take)
         self.play_btn.setText("❚❚" if playing else "▶")
+        self._show_keep()
 
     def _tick(self) -> None:
+        self._drain_midi()
+        self._show_keep()
         levels, self._levels = self._levels, [0.0, 0.0]
         self.meter.push(levels)
         self.meter_db.setText(db_text(max(levels)))
@@ -567,8 +749,14 @@ class Window(QMainWindow):
 
     def closeEvent(self, event: QCloseEvent) -> None:
         if self.take is not None:  # closing stops and saves the Take
+            self._drain_midi()
             self.take.close()
             self.take = None
+        self._drain_midi()
+        self.rewind.close()  # what the Rewind holds stays for next time
+        if self.link is not None:
+            self.link.close()
+            self.link = None
         self.player.stop()
         proc_capture, self.capture = self.capture, None
         self._stop(proc_capture)

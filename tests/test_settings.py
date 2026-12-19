@@ -45,25 +45,50 @@ def test_no_reply():
     assert find_reply(bytes.fromhex("92 3C 64 82 3C 00"), MENU_SET) is None
 
 
-def test_exchange_returns_while_notes_keep_streaming(tmp_path, monkeypatch):
-    """A playing sequencer never lets amidi's -t run out: the reply must be taken as it arrives."""
-    import os
-    import stat
+class FakeIn:
+    def ignore_types(self, **_):
+        pass
+
+    def set_callback(self, callback):
+        self.callback = callback
+
+
+class FakeOut:
+    """Plays the Synth: answers every request with a USB LEVEL reply amid streaming notes."""
+
+    def __init__(self, midi_in, reply):
+        self.midi_in, self.reply, self.sent = midi_in, reply, []
+
+    def send_message(self, message):
+        self.sent.append(bytes(message))
+        for note in ([0x92, 0x3C, 0x64], [0xF8], [0x82, 0x3C, 0x00]):
+            self.midi_in.callback((note, 0.0))
+        if self.reply is not None:
+            self.midi_in.callback((list(self.reply), 0.0))
+
+
+def test_link_takes_the_reply_as_it_arrives_and_keeps_the_notes():
     import time
 
-    from fm1desk.settings import exchange
+    from fm1desk.midi import SynthLink
+    from fm1desk.settings import read_usb_level
 
-    fake = tmp_path / "amidi"
-    fake.write_text(
-        "#!/bin/sh\n"
-        "printf '92 3C 64\\n82 3C 00\\nF0 7D 46 4C 48 0A 0A 00 00 40 00 40 01 40 F7'\n"
-        # amidi ends the reply's line only at the next message; here that comes after a pause
-        "sleep 0.7\n"
-        "while true; do printf '\\n92 3C 64'; sleep 0.05; done\n"
-    )
-    fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
-    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    midi_in = FakeIn()
+    out = FakeOut(midi_in, bytes.fromhex("F0 7D 46 4C 48 0A 0A 00 00 40 00 40 01 40 F7"))
+    link = SynthLink(midi_in, out)
     started = time.monotonic()
-    reply = exchange("hw:9,0,0", read_request(10), MENU_DESC, wait=1.0)
+    assert read_usb_level(link) == 0
     assert time.monotonic() - started < 0.5
-    assert parse_desc_value(reply) == 0
+    assert out.sent == [read_request(10)]
+    # The notes and clock go on to Takes and the Rewind; the SysEx reply does not.
+    assert [m for _, m in link.drain()] == [b"\x92\x3c\x64", b"\xf8", b"\x82\x3c\x00"]
+
+
+def test_link_gives_up_without_a_reply():
+    from fm1desk.midi import SynthLink
+    from fm1desk.settings import read_usb_level
+
+    midi_in = FakeIn()
+    link = SynthLink(midi_in, FakeOut(midi_in, None))
+    with pytest.raises(SettingsError):
+        read_usb_level(link)

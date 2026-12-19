@@ -1,14 +1,17 @@
-"""Takes: recordings of the Synth audio saved as WAV files."""
+"""Takes: recordings of the Synth audio saved as WAV files, with the Synth MIDI beside them as .mid."""
 
 from __future__ import annotations
 
 import array
 import math
 import subprocess
+import time
 import wave
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+
+from .smf import has_notes, write_midi_file
 
 SAMPLE_WIDTH = 2  # 16-bit, the Synth's own format
 
@@ -41,12 +44,24 @@ def peak_dbfs(chunk: bytes) -> float:
     return 20 * math.log10(min(peak, 32767) / 32767)
 
 
-class Take:
-    """One recording, from Record to Stop, written to disk as it arrives."""
+def midi_path(take: Path) -> Path:
+    """Where a Take's Synth MIDI lives: beside its WAV, with the same name."""
+    return take.with_suffix(".mid")
 
-    def __init__(self, folder: Path, rate: int, channels: int, started: datetime | None = None):
+
+class Take:
+    """One recording, written to disk as it arrives; its Synth MIDI is written on close.
+
+    `start` is the moment (time.time()) the Take's first frame stands for: the MIDI is placed
+    against it.
+    """
+
+    def __init__(self, folder: Path, rate: int, channels: int, start: datetime | float | None = None):
         folder.mkdir(parents=True, exist_ok=True)
-        self.path = _unique(folder / take_filename(started or datetime.now()))
+        if isinstance(start, datetime):
+            start = start.timestamp()
+        self.start_time = time.time() if start is None else start
+        self.path = _unique(folder / take_filename(datetime.fromtimestamp(self.start_time)))
         self._wav = wave.open(str(self.path), "wb")
         self._wav.setnchannels(channels)
         self._wav.setsampwidth(SAMPLE_WIDTH)
@@ -55,6 +70,7 @@ class Take:
         self._pending = b""
         self.frames = 0
         self.rate = rate
+        self._midi: list[tuple[float, bytes]] = []
 
     def write(self, chunk: bytes) -> None:
         data = self._pending + chunk
@@ -64,20 +80,31 @@ class Take:
             self._wav.writeframesraw(data[:whole])
             self.frames += whole // self._frame
 
+    def add_midi(self, when: float, message: bytes) -> None:
+        """Synth MIDI (or clock) received at `when` (time.time())."""
+        self._midi.append((when - self.start_time, message))
+
     @property
     def seconds(self) -> float:
         return self.frames / self.rate
 
     def close(self) -> Path:
         self._wav.close()  # patches the WAV header with the final length
+        end = self.seconds
+        midi = [(t, m) for t, m in self._midi if 0 <= t <= end]
+        if has_notes(midi):
+            write_midi_file(midi_path(self.path), midi)
         return self.path
 
 
 def _unique(path: Path) -> Path:
-    if not path.exists():
+    def taken(p: Path) -> bool:
+        return p.exists() or midi_path(p).exists()
+
+    if not taken(path):
         return path
     n = 2
-    while (candidate := path.with_stem(f"{path.stem}-{n}")).exists():
+    while taken(candidate := path.with_stem(f"{path.stem}-{n}")):
         n += 1
     return candidate
 
@@ -89,6 +116,7 @@ class TakeFile:
     path: Path
     seconds: float
     modified: float
+    has_midi: bool = False
 
 
 def list_takes(folder: Path, skip: Path | None = None) -> list[TakeFile]:
@@ -102,7 +130,7 @@ def list_takes(folder: Path, skip: Path | None = None) -> list[TakeFile]:
         try:
             with wave.open(str(path)) as wav:
                 seconds = wav.getnframes() / wav.getframerate()
-            found.append(TakeFile(path, seconds, path.stat().st_mtime))
+            found.append(TakeFile(path, seconds, path.stat().st_mtime, midi_path(path).exists()))
         except (OSError, EOFError, wave.Error):
             continue  # not a readable WAV
     return sorted(found, key=lambda t: t.modified, reverse=True)
@@ -113,7 +141,7 @@ class RenameError(Exception):
 
 
 def rename_take(path: Path, new_name: str) -> Path:
-    """Rename a Take in its folder; `new_name` may leave out `.wav`. Never overwrites."""
+    """Rename a Take (and its Synth MIDI) in its folder; `new_name` may leave out `.wav`. Never overwrites."""
     name = new_name.strip()
     if name.lower().endswith(".wav"):
         name = name[:-4].rstrip()
@@ -122,7 +150,9 @@ def rename_take(path: Path, new_name: str) -> Path:
     target = path.with_name(f"{name}.wav")
     if target == path:
         return path
-    if target.exists():
+    if target.exists() or midi_path(target).exists():
         raise RenameError(f"A Take named {target.name} already exists.")
     path.rename(target)
+    if midi_path(path).exists():
+        midi_path(path).rename(midi_path(target))
     return target
