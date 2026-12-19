@@ -1,0 +1,24 @@
+[project]
+name = "fm1-desk"
+version = "0.1.0"
+description = "Listen to and record an M-VAVE FM-1 (Felucca firmware) over USB on Linux/PipeWire."
+readme = "README.md"
+license = "GPL-3.0-or-later"
+requires-python = ">=3.10"
+dependencies = ["PyQt6>=6.4"]
+
+[project.scripts]
+fm1-desk = "fm1desk.app:main"
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/fm1desk"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]

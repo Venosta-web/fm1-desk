@@ -1,0 +1,81 @@
+"""Takes: recordings of the Synth audio saved as WAV files."""
+
+from __future__ import annotations
+
+import array
+import math
+import subprocess
+import wave
+from datetime import datetime
+from pathlib import Path
+
+SAMPLE_WIDTH = 2  # 16-bit, the Synth's own format
+
+
+def takes_folder() -> Path:
+    """`<XDG music folder>/FM1`, which is ~/Music/FM1 on most systems."""
+    try:
+        music = subprocess.run(
+            ["xdg-user-dir", "MUSIC"], capture_output=True, text=True, timeout=2
+        ).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        music = ""
+    base = Path(music) if music and Path(music) != Path.home() else Path.home() / "Music"
+    return base / "FM1"
+
+
+def take_filename(started: datetime) -> str:
+    return started.strftime("fm1-%Y-%m-%d_%H-%M-%S.wav")
+
+
+def peak_dbfs(chunk: bytes) -> float:
+    """Loudest sample of a 16-bit chunk in dB below full scale (-inf for silence)."""
+    usable = len(chunk) - len(chunk) % SAMPLE_WIDTH
+    if usable == 0:
+        return -math.inf
+    samples = array.array("h", chunk[:usable])
+    peak = max(max(samples), -min(samples))
+    if peak == 0:
+        return -math.inf
+    return 20 * math.log10(min(peak, 32767) / 32767)
+
+
+class Take:
+    """One recording, from Record to Stop, written to disk as it arrives."""
+
+    def __init__(self, folder: Path, rate: int, channels: int, started: datetime | None = None):
+        folder.mkdir(parents=True, exist_ok=True)
+        self.path = _unique(folder / take_filename(started or datetime.now()))
+        self._wav = wave.open(str(self.path), "wb")
+        self._wav.setnchannels(channels)
+        self._wav.setsampwidth(SAMPLE_WIDTH)
+        self._wav.setframerate(rate)
+        self._frame = channels * SAMPLE_WIDTH
+        self._pending = b""
+        self.frames = 0
+        self.rate = rate
+
+    def write(self, chunk: bytes) -> None:
+        data = self._pending + chunk
+        whole = len(data) - len(data) % self._frame
+        self._pending = data[whole:]
+        if whole:
+            self._wav.writeframesraw(data[:whole])
+            self.frames += whole // self._frame
+
+    @property
+    def seconds(self) -> float:
+        return self.frames / self.rate
+
+    def close(self) -> Path:
+        self._wav.close()  # patches the WAV header with the final length
+        return self.path
+
+
+def _unique(path: Path) -> Path:
+    if not path.exists():
+        return path
+    n = 2
+    while (candidate := path.with_stem(f"{path.stem}-{n}")).exists():
+        n += 1
+    return candidate

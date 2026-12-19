@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=FM1 Desk
+Comment=Listen to and record the FM-1 synth over USB
+Exec=fm1-desk
+Icon=audio-input-line
+Terminal=false
+Categories=AudioVideo;Audio;Recorder;
+StartupWMClass=fm1-desk
