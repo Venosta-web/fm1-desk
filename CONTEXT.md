@@ -16,8 +16,18 @@ Playing the Synth audio live through the computer's default output. On by defaul
 _Avoid_: loopback, monitoring
 
 **Take**:
-One recording of the Synth audio, from Record to Stop, saved as one file named by its start time.
+One saved recording of the Synth audio, with the Synth MIDI from the same span when there was any, named by its start time. A Take is made either from Record to Stop or by Keep.
 _Avoid_: recording session, clip
+
+**Synth MIDI**:
+The MIDI the Synth sends to the computer: what its keys, knobs and sequencer play. MIDI clock and active sensing are timing filler, not Synth MIDI a Take keeps.
+
+**Rewind**:
+The last 15 minutes (a setting) of Synth audio and Synth MIDI, captured all the time while the app is open and the Synth plugged in, whether or not Record is on. It counts clock time, so silence, unplugging and the app being closed use up the window too; it survives quitting the app. On by default; the last on/off choice is remembered. Turning it off deletes what it held.
+_Avoid_: buffer, backup, auto-record
+
+**Keep**:
+Saving the whole Rewind as a new Take. Gaps in the Rewind come out as silence, so the Take keeps clock time. Every Keep saves the whole window, even if it overlaps an earlier Keep.
 
 **Takes folder**:
 Where Takes are saved: `~/Music/FM1/`.
@@ -36,6 +46,9 @@ The Synth's built-in loudspeaker. Only the MASTER knob or a plug in the headphon
 
 - **Passthrough** and **Takes** both read the **Synth audio** and run independently of each other.
 - A **Take** is saved in the **Takes folder**.
+- A **Take**'s audio and **Synth MIDI** are renamed and trashed together.
+- **Keep** turns the **Rewind** into a **Take**; the **Rewind** goes on capturing.
+- **Rewind** runs independently of Record: a **Take** being recorded also shows up in the **Rewind**.
 
 ## Example dialogue
 

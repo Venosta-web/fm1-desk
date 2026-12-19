@@ -40,5 +40,5 @@ def parse_info(args: bytes) -> Firmware:
     return Firmware(text, name, match[1] if match else None)
 
 
-def read_firmware(port: str) -> Firmware:
-    return parse_info(settings.exchange(port, settings.frame(INFO), INFO))
+def read_firmware(link: settings.Link) -> Firmware:
+    return parse_info(link.exchange(settings.frame(INFO), INFO))
