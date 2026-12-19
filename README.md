@@ -6,6 +6,7 @@ computer over USB. FM1 Desk lets you:
 
 - **Passthrough**: hear the synth through your computer's speakers with low delay (10 ms)
 - **Record Takes**: save WAV files at the synth's own sample rate in `~/Music/FM1/`
+- **PC only**: hear the synth on the computer while its own speaker stays quiet
 - **Watch the level**: a meter shows the synth's signal whenever it is plugged in
 
 It finds the synth by itself: plug it in and Passthrough starts. The app remembers whether you
@@ -15,20 +16,23 @@ Not affiliated with M-VAVE or Hügelton Instruments.
 
 ## Hear it on the computer only
 
-The app cannot switch off the synth's built-in speaker (the Felucca firmware offers no way to do
-that). To hear the synth only through the computer:
+Press **PC only**. The app sets the synth's **USB LEVEL** to **FIXED** over USB MIDI: the
+computer gets the synth at full level and the **MASTER** knob only sets the synth's own speaker.
+Turn the knob down and the synth plays on the computer only. Press **PC only** again to go back
+(USB LEVEL **MASTER**: the knob sets both).
 
-1. On the synth, open **Menu → AUDIO → USB LEVEL** and choose **FIXED**. This can also be set in
-   the Settings tab of the [Felucca web editor](https://hugelton.github.io/Felucca/webapp/editor/).
-   With FIXED, the USB audio stays at full level and the MASTER knob only sets the speaker and
-   headphones.
-2. Turn the synth's **MASTER** knob all the way down, or put a plug in its headphone jack.
+The app cannot switch off the synth's speaker itself: the firmware takes the speaker's level only
+from the knob (or a plug in the headphone jack). The setting is stored on the synth and can also be
+changed under **Menu → AUDIO → USB LEVEL** or in the
+[Felucca web editor](https://hugelton.github.io/Felucca/webapp/editor/).
 
-With the default setting (MASTER), turning the knob down also silences the computer.
+PC only needs Felucca 1.0.4 or newer and the synth's MIDI port free: close the web editor or
+installer first, since Chrome holds the port while one is open.
 
 ## Requirements
 
 - Linux with PipeWire, including `pw-record`, `pw-loopback` and `pactl` (`pipewire-pulse`)
+- `amidi` (alsa-utils) for PC only
 - Python 3.10 or newer
 - The FM-1 running Felucca, or its fork Hortator, connected by USB
 

@@ -25,6 +25,10 @@ Where Takes are saved: `~/Music/FM1/`.
 **USB level**:
 The Synth's own setting for whether the Synth audio follows its MASTER knob (MASTER) or stays at full level (FIXED). FIXED lets the user silence the Synth's speaker with the knob while the computer still hears it.
 
+**PC only**:
+The mode where the Synth audio stays at full level while the MASTER knob only sets the Synth speaker, so the Synth is heard on the computer only once the knob is down. It is the USB level FIXED, which the app can switch.
+_Avoid_: mute mode, USB-only
+
 **Synth speaker**:
 The Synth's built-in loudspeaker. Only the MASTER knob or a plug in the headphone jack silences it; the app cannot.
 
@@ -40,4 +44,4 @@ The Synth's built-in loudspeaker. Only the MASTER knob or a plug in the headphon
 
 ## Flagged ambiguities
 
-- "Turn the synth volume down" meant silencing the **Synth speaker** while keeping the **Synth audio**. This is resolved by setting **USB level** to FIXED, which is a setting on the Synth and not something the app does.
+- "Turn the synth volume down" meant silencing the **Synth speaker** while keeping the **Synth audio**. This is resolved by **PC only**: the app sets the **USB level** to FIXED, and the user turns the knob down.

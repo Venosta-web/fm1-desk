@@ -5,14 +5,16 @@ from __future__ import annotations
 import math
 import signal
 import sys
+import threading
 
-from PyQt6.QtCore import QProcess, QSettings, Qt, QTimer, QUrl
+from PyQt6.QtCore import QProcess, QSettings, Qt, QTimer, QUrl, pyqtSignal
 from PyQt6.QtGui import QCloseEvent, QDesktopServices
 from PyQt6.QtWidgets import (
     QApplication, QHBoxLayout, QLabel, QMainWindow, QProgressBar, QPushButton,
     QVBoxLayout, QWidget,
 )
 
+from . import settings as synth_settings
 from .synth import SynthSource, detect_synth
 from .takes import Take, peak_dbfs, takes_folder
 
@@ -24,6 +26,9 @@ METER_TICK_MS = 30
 
 
 class Window(QMainWindow):
+    # (value or None, error text) from the MIDI worker thread
+    usb_level_known = pyqtSignal(object, str)
+
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle("FM1 Desk")
@@ -40,6 +45,19 @@ class Window(QMainWindow):
         self.passthrough_btn.setCheckable(True)
         self.passthrough_btn.setChecked(self.settings.value("passthrough", True, bool))
         self.passthrough_btn.toggled.connect(self._passthrough_toggled)
+
+        self.pc_only_btn = QPushButton("PC only")
+        self.pc_only_btn.setCheckable(True)
+        self.pc_only_btn.setEnabled(False)
+        self.pc_only_btn.setToolTip(
+            "Sets the Synth's USB LEVEL to FIXED: the computer gets full level and the "
+            "MASTER knob only sets the Synth's speaker."
+        )
+        self.pc_only_btn.clicked.connect(self._pc_only_clicked)
+        self.pc_only_note = QLabel("")
+        self.pc_only_note.setWordWrap(True)
+        self.usb_level_known.connect(self._usb_level_known)
+        self._midi_busy = False
 
         self.record_btn = QPushButton("● Record")
         self.record_btn.clicked.connect(self._record_clicked)
@@ -59,6 +77,7 @@ class Window(QMainWindow):
 
         controls = QHBoxLayout()
         controls.addWidget(self.passthrough_btn)
+        controls.addWidget(self.pc_only_btn)
         controls.addWidget(self.record_btn)
         controls.addWidget(self.clock)
         meter_row = QHBoxLayout()
@@ -68,6 +87,7 @@ class Window(QMainWindow):
         layout.addWidget(self.status)
         layout.addLayout(controls)
         layout.addLayout(meter_row)
+        layout.addWidget(self.pc_only_note)
         layout.addWidget(self.last_take)
         layout.addWidget(open_btn)
         root = QWidget()
@@ -94,6 +114,7 @@ class Window(QMainWindow):
             self._start_capture()
             if self.passthrough_btn.isChecked():
                 self._start_passthrough()
+            self._ask_synth(None)
         self._refresh()
 
     def _synth_lost(self) -> None:
@@ -151,6 +172,48 @@ class Window(QMainWindow):
         ])
         self.loopback = proc
 
+    # PC only: the Synth's USB LEVEL setting -----------------------------------
+
+    def _pc_only_clicked(self, on: bool) -> None:
+        self._ask_synth(synth_settings.USB_FIXED if on else synth_settings.USB_MASTER)
+
+    def _ask_synth(self, write: int | None) -> None:
+        """Read (write=None) or set USB LEVEL off the UI thread; amidi waits for the reply."""
+        if self._midi_busy:
+            return
+        self._midi_busy = True
+        self.pc_only_btn.setEnabled(False)
+
+        def work() -> None:
+            try:
+                port = synth_settings.find_port()
+                if port is None:
+                    raise synth_settings.SettingsError("the Synth's MIDI port was not found")
+                value = (synth_settings.read_usb_level(port) if write is None
+                         else synth_settings.write_usb_level(port, write))
+                self.usb_level_known.emit(value, "")
+            except synth_settings.SettingsError as e:
+                self.usb_level_known.emit(None, str(e))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _usb_level_known(self, value: int | None, error: str) -> None:
+        self._midi_busy = False
+        if self.synth is None:
+            return
+        if value is None:
+            self.pc_only_btn.setEnabled(True)
+            self.pc_only_note.setText(f"PC only unavailable: {error}")
+            return
+        fixed = value == synth_settings.USB_FIXED
+        self.pc_only_btn.setEnabled(True)
+        self.pc_only_btn.setChecked(fixed)
+        self.pc_only_note.setText(
+            "PC only: turn the Synth's MASTER knob down to silence its speaker; "
+            "the computer keeps full level." if fixed else
+            "The Synth's MASTER knob sets both its speaker and the computer's level."
+        )
+
     # Takes -------------------------------------------------------------------
 
     def _record_clicked(self) -> None:
@@ -179,6 +242,8 @@ class Window(QMainWindow):
     def _refresh(self) -> None:
         if self.synth is None:
             self.status.setText("Synth not connected")
+            self.pc_only_btn.setEnabled(False)
+            self.pc_only_note.setText("")
         else:
             self.status.setText(f"Synth connected · {self.synth.rate / 1000:g} kHz")
         recording = self.take is not None
