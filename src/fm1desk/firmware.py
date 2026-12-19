@@ -27,7 +27,11 @@ class Firmware:
         return f"{self.name} {self.version}" if self.version else self.text
 
 
-def firmware_of(text: str) -> Firmware:
-    name = text.split()[0].capitalize() if text else "Unknown"
+def firmware_of(text: str, sloop: bool = False) -> Firmware:
+    """sloop: INFO said SLOOP even where the text says only FELUCCA (protocol.Info.sloop)."""
+    if sloop or "SLOOP" in text.upper():
+        name = "SLOOP"
+    else:
+        name = text.split()[0].capitalize() if text else "Unknown"
     match = _VERSION.search(text)
     return Firmware(text, name, match[1] if match else None)

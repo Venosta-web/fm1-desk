@@ -21,21 +21,51 @@ from . import settings
 from .link import LinkError, SynthLink
 
 # The Panel's sections of the selected Track's sound, row by row, by parameter id (firmware/src/core.h).
-# Ids below P_E0 never move, so a new parameter of a later firmware lands in "OTHER" until it gets a
-# place here.
+# Ids below P_E0 never move within one firmware, so a new parameter of a later version lands in "OTHER"
+# until it gets a place here. Felucca and SLOOP share ids 0..48 and part ways from 49.
 Rows = tuple[tuple[int, ...], ...]
-SECTIONS: tuple[tuple[str, Rows], ...] = (
-    ("ENV", ((1, 2, 3, 4, 102), (5, 6, 7))),  # ATK DEC SUS REL, ENV SYNC; the envelope's depths
-    ("LFO", ((9, 10, 11, 12, 91, 92, 93), (13, 14, 15, 16))),  # the LFO; its depths
-    ("VOICE", ((37, 38, 41, 42, 43, 44, 95),)),
-    ("FX", ((33, 34, 35, 36), (96, 97, 98, 99, 100), (45, 46, 47, 48))),  # sends, INSERT, SLICER
-    ("MOD", ((49, 50, 51, 52, 53, 54), (55, 56, 57, 58, 59, 60), (103, 104, 105))),  # matrix, aftertouch
+
+
+@dataclass(frozen=True)
+class Layout:
+    sections: tuple[tuple[str, Rows], ...]
+    filter_type: int | None  # ANALOG's filter TYPE, shown with the engine
+    drum_lanes: tuple[int, ...]  # shown with the drum engine
+    known_before_e0: int  # P_E0 of the newest firmware laid out here; ids from here up are new
+
+
+FELUCCA = Layout(
+    sections=(
+        ("ENV", ((1, 2, 3, 4, 102), (5, 6, 7))),  # ATK DEC SUS REL, ENV SYNC; the envelope's depths
+        ("LFO", ((9, 10, 11, 12, 91, 92, 93), (13, 14, 15, 16))),  # the LFO; its depths
+        ("VOICE", ((37, 38, 41, 42, 43, 44, 95),)),
+        ("FX", ((33, 34, 35, 36), (96, 97, 98, 99, 100), (45, 46, 47, 48))),  # sends, INSERT, SLICER
+        ("MOD", ((49, 50, 51, 52, 53, 54), (55, 56, 57, 58, 59, 60), (103, 104, 105))),  # matrix, aftertouch
+    ),
+    filter_type=101,
+    drum_lanes=tuple(range(83, 91)),
+    known_before_e0=106,  # Felucca 1.8
 )
+
+SLOOP = Layout(
+    sections=(
+        ("ENV", ((1, 2, 3, 4, 59), (5, 6, 7))),  # ATK DEC SUS REL, ESYNC; the envelope's depths
+        ("LFO", ((9, 10, 11, 12, 60, 61, 62), (13, 14, 15, 16))),  # the LFO, SYNC TRIG POL; its depths
+        ("VOICE", ((37, 38, 41, 42, 43, 44), (49, 50, 51, 52))),  # voicing; CHORD FILT STRUM VLEAD
+        ("FX", ((33, 34, 35, 36), (53, 54, 55, 56, 57), (45, 46, 47, 48))),  # sends, INSERT, SLICER
+    ),
+    filter_type=58,
+    drum_lanes=(),  # the drum track's sounds are its P_E0..P_E7
+    known_before_e0=63,  # SLOOP 2.8
+)
+
+
+def layout_of(info: p.Info) -> Layout:
+    return SLOOP if info.sloop else FELUCCA
+
+
 ROW = 8  # controls in a row where no rows are given
-FILTER_TYPE = 101  # ANALOG's filter only
-DRUM_LANES = tuple(range(83, 91))
 ANALOG = 0
-KNOWN_BEFORE_E0 = 106  # P_E0 of Felucca 1.8; ids from here up to a later P_E0 are new
 USER_SLOTS = 32
 
 # Engines as the Synth lists them (ENGINE_ORDER), by name; others follow in number order.
@@ -69,17 +99,25 @@ class View:
     bpm: int = 120
     bpm_desc: p.Desc | None = None
     p_e0: int = 0
+    layout: Layout = FELUCCA
+    drum_engine: int = p.DRUM_ENGINE
+
+    def engine_name(self, engine: int) -> str:
+        if engine < len(self.engines):
+            return self.engines[engine]
+        return "DRUM" if engine == self.drum_engine else ""
 
     def sections(self) -> list[tuple[str, list[list[int]]]]:
         """The selected Track's sound, section by section and row by row, without what the Synth hides."""
+        layout = self.layout
         engine_rows: list[tuple[int, ...]] = [tuple(self.p_e0 + i for i in range(8))]
-        if self.engine == ANALOG:
-            engine_rows.append((FILTER_TYPE,))
-        if self.engine == p.DRUM_ENGINE:
-            engine_rows.append(DRUM_LANES)
-        name = self.engines[self.engine] if self.engine < len(self.engines) else "ENGINE"
-        other = tuple(range(KNOWN_BEFORE_E0, self.p_e0))
-        out = [(name, tuple(engine_rows)), *SECTIONS,
+        if self.engine == ANALOG and layout.filter_type is not None:
+            engine_rows.append((layout.filter_type,))
+        if self.engine == self.drum_engine and layout.drum_lanes:
+            engine_rows.append(layout.drum_lanes)
+        name = self.engine_name(self.engine) or "ENGINE"
+        other = tuple(range(layout.known_before_e0, self.p_e0))
+        out = [(name, tuple(engine_rows)), *layout.sections,
                ("OTHER", tuple(other[i:i + ROW] for i in range(0, len(other), ROW)))]
         shown = []
         for title, rows in out:
@@ -227,12 +265,13 @@ class Remote:
             return
         self.info = info
         self.notify("firmware", info)
-        if not info.has_menu or not info.tracks:
-            self.notify("problem", "The Panel needs Felucca 1.0.4 or newer: update the Synth's firmware.")
+        too_old = "The Panel needs Felucca 1.0.4 or newer, or SLOOP: update the Synth's firmware."
+        if not info.tracks or not (info.has_menu or info.sloop):
+            self.notify("problem", too_old)
             return
         watch = link.call(p.WATCH, 3)
         if not watch or watch[0] != 3:
-            self.notify("problem", "The Panel needs Felucca 1.0.4 or newer: update the Synth's firmware.")
+            self.notify("problem", too_old)
             return
         link.watching = True
         self._read_all(link)
@@ -249,12 +288,14 @@ class Remote:
             tracks.append(TrackMix(s.engine, s.preset, s.level, pan, s.mute))
         dump = p.parse_dump(link.call(p.DUMP), info.p_count, info.g_count)
         descs = {}
-        for pid in self._shown_ids(info, dump.engine):
+        layout = layout_of(info)
+        for pid in self._shown_ids(info, layout):
             descs[pid] = self._desc(link, p.SCOPE_TRACK, pid, dump.engine if pid >= info.p_e0 else None)
         for pid in (p.P_LEVEL, p.P_PAN):
             descs[pid] = self._desc(link, p.SCOPE_TRACK, pid, None)
         bpm_desc = self._desc(link, p.SCOPE_GLOBAL, p.G_BPM, None)
-        factory = self._names(link, dump.engine)
+        # SLOOP's drum track has no engine, so no factory names: NAMES of it gets no reply.
+        factory = self._names(link, dump.engine) if dump.engine < len(info.engines) else []
         user: list[p.UserPreset] = []
         for start in range(0, USER_SLOTS, 16):
             total, used = p.parse_user_list(link.call(p.UP_LIST, start, 16, expect=bytes((start,))))
@@ -267,16 +308,19 @@ class Remote:
                 engine=dump.engine, preset=dump.preset, values=dict(enumerate(dump.params)),
                 descs=descs, factory=factory, user=user,
                 bpm=dump.globals[p.G_BPM] if dump.globals else 120, bpm_desc=bpm_desc, p_e0=info.p_e0,
+                layout=layout, drum_engine=info.drum_engine,
             )
         self.notify("all", None)
 
     @staticmethod
-    def _shown_ids(info: p.Info, engine: int) -> list[int]:
-        ids = [info.p_e0 + i for i in range(8)] + [FILTER_TYPE] + list(DRUM_LANES)
-        for _, rows in SECTIONS:
+    def _shown_ids(info: p.Info, layout: Layout) -> list[int]:
+        ids = [info.p_e0 + i for i in range(8)] + list(layout.drum_lanes)
+        if layout.filter_type is not None:
+            ids.append(layout.filter_type)
+        for _, rows in layout.sections:
             for row in rows:
                 ids += row
-        ids += range(KNOWN_BEFORE_E0, info.p_e0)
+        ids += range(layout.known_before_e0, info.p_e0)
         return [i for i in dict.fromkeys(ids) if i < info.p_count]
 
     def _desc(self, link: SynthLink, scope: int, pid: int, engine: int | None) -> p.Desc:

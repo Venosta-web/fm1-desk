@@ -377,7 +377,10 @@ class Panel(QFrame):
         self.engine.clear()
         for e in view.engine_choices():
             self.engine.addItem(view.engines[e], e)
+        if self.engine.findData(view.engine) == -1:  # SLOOP's drum track: no engine to switch to or from
+            self.engine.addItem(view.engine_name(view.engine), view.engine)
         self.engine.setCurrentIndex(self.engine.findData(view.engine))
+        self.engine.setEnabled(view.engine < len(view.engines))
         self.sound.clear()
         sounds = view.sounds()
         for label, what in sounds:
@@ -406,8 +409,7 @@ class Panel(QFrame):
             strip.setVisible(False)
 
     def _show_strip(self, strip: MixerStrip, track) -> None:
-        names = self._view.engines
-        strip.engine.setText(names[track.engine] if track.engine < len(names) else "")
+        strip.engine.setText(self._view.engine_name(track.engine))
         strip.mute.setChecked(track.mute)
         if strip.level is not None:
             strip.level.show_value(track.level)

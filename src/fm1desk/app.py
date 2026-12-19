@@ -41,6 +41,14 @@ POLL_MS = 1500
 METER_TICK_MS = 30
 TRAIL_COLUMNS_PER_SECOND = 20
 PRUNE_MS = 5000
+SLOOP_PC_ONLY = (
+    "SLOOP: set PC only on the Synth, MENU > USB AUDIO > FULL. "
+    "Then the MASTER knob only sets its speaker while the computer listens."
+)
+PC_ONLY_TIP = (
+    "Sets the Synth's USB LEVEL to FIXED: the computer gets full level and the "
+    "MASTER knob only sets the Synth's speaker."
+)
 
 
 class Window(QMainWindow):
@@ -90,10 +98,7 @@ class Window(QMainWindow):
         self.pc_only_btn = QPushButton("PC only")
         self.pc_only_btn.setCheckable(True)
         self.pc_only_btn.setEnabled(False)
-        self.pc_only_btn.setToolTip(
-            "Sets the Synth's USB LEVEL to FIXED: the computer gets full level and the "
-            "MASTER knob only sets the Synth's speaker."
-        )
+        self.pc_only_btn.setToolTip(PC_ONLY_TIP)
         self.pc_only_btn.clicked.connect(self._pc_only_clicked)
         self.panel_btn = QPushButton("Panel")
         self.panel_btn.setCheckable(True)
@@ -363,10 +368,14 @@ class Window(QMainWindow):
             return
         if event == "firmware":
             assert isinstance(payload, Info)
-            self.firmware.setText(firmware_of(payload.text).label)
+            self.firmware.setText(firmware_of(payload.text, payload.sloop).label)
             self.firmware.setToolTip(f"Firmware on the Synth: {payload.text}")
             if payload.has_menu:
                 self.remote.usb_level(None)
+            elif payload.sloop:
+                # SLOOP has the same setting but no command to reach it: it is set on the Synth.
+                self.pc_only_btn.setToolTip(SLOOP_PC_ONLY)
+                self.note.setText(SLOOP_PC_ONLY)
             else:
                 self.note.setText("PC only needs Felucca 1.0.4 or newer.")
         elif event == "problem":
@@ -751,6 +760,7 @@ class Window(QMainWindow):
             self.status.setText("○ Synth not connected")
             self.status.setStyleSheet("color: #8a93a3;")
             self.pc_only_btn.setEnabled(False)
+            self.pc_only_btn.setToolTip(PC_ONLY_TIP)
             self.firmware.setText("")
             self.firmware.setToolTip("")
         recording = self.take is not None

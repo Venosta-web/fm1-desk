@@ -40,7 +40,10 @@ does not follow which page the synth shows. Changes made on the Panel are not sa
 you save there (SAVE), as with its own knobs. **Panel** in the header shows or hides it, and the app
 remembers which.
 
-The Panel needs Felucca 1.0.4 or newer. Hortator may work but has not been tried.
+The Panel needs Felucca 1.0.4 or newer, or [SLOOP](https://github.com/isod89/sloop-fm1). SLOOP shares
+Felucca's editor protocol but numbers some sound parameters its own way, so the Panel lays it out
+separately (its chord, strum and insert settings sit under VOICE and FX; it has no MOD matrix). Hortator
+may work but has not been tried.
 
 ## Hear it on the computer only
 
@@ -54,7 +57,9 @@ from the knob (or a plug in the headphone jack). The setting is stored on the sy
 changed under **Menu → AUDIO → USB LEVEL** or in the
 [Felucca web editor](https://hugelton.github.io/Felucca/webapp/editor/).
 
-PC only needs Felucca 1.0.4 or newer. The app reaches the synth's MIDI through the ALSA sequencer,
+PC only needs Felucca 1.0.4 or newer. **SLOOP** has the same setting, **Menu → USB AUDIO → FULL**,
+but no command the app can send to change it, so on SLOOP set it on the synth: the **PC only**
+button stays off and the app says so. The app reaches the synth's MIDI through the ALSA sequencer,
 which other programs can share, so the Felucca web editor should keep working while the app runs (not
 tried yet).
 
@@ -75,7 +80,7 @@ The **▾** beside Keep turns the Rewind off (which deletes what it held) and se
 - ALSA MIDI (the sequencer) for the Panel, PC only and the synth's MIDI; `python-rtmidi` is installed
   with the app
 - Python 3.10 or newer
-- The FM-1 running Felucca, or its fork Hortator, connected by USB
+- The FM-1 running Felucca, or SLOOP or Hortator (both built on it), connected by USB
 
 ## Install
 

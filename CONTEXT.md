@@ -5,7 +5,7 @@ A small Linux desktop app for listening to and recording an M-VAVE FM-1 synth ru
 ## Language
 
 **Synth**:
-The M-VAVE FM-1 running Felucca firmware, connected over USB. It appears to the computer as the "Felucca" audio input and MIDI port.
+The M-VAVE FM-1 running Felucca firmware, or SLOOP (a separate firmware built on Felucca), connected over USB. Either appears to the computer as the "Felucca" audio input and MIDI port.
 _Avoid_: device, Felucca (as a noun for the hardware)
 
 **Synth audio**:
@@ -36,7 +36,7 @@ Where Takes are saved: `~/Music/FM1/`.
 The Synth's own setting for whether the Synth audio follows its MASTER knob (MASTER) or stays at full level (FIXED). FIXED lets the user silence the Synth's speaker with the knob while the computer still hears it.
 
 **PC only**:
-The mode where the Synth audio stays at full level while the MASTER knob only sets the Synth speaker, so the Synth is heard on the computer only once the knob is down. It is the USB level FIXED, which the app can switch.
+The mode where the Synth audio stays at full level while the MASTER knob only sets the Synth speaker, so the Synth is heard on the computer only once the knob is down. It is the USB level FIXED, which the app can switch on Felucca; SLOOP calls it USB AUDIO FULL and only the Synth's menu switches it.
 _Avoid_: mute mode, USB-only
 
 **Synth speaker**:
