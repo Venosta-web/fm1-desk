@@ -1,8 +1,8 @@
 """The FM1 Desk window: a small DAW-style desk for the Synth.
 
-Passthrough and PC only in the header, a transport (to start, play, stop, record) with a clock,
-a Takes list, the Take lane showing the chosen Take's waveform (click to seek) or the Take being recorded, and a
-stereo meter of the Synth audio.
+Passthrough, PC only and the Panel switch in the header, a transport (to start, play, stop, record) with a
+clock, the Panel (the Synth's sound and mixer), a Takes list, the Take lane showing the chosen Take's waveform
+(click to seek) or the Take being recorded, and a stereo meter of the Synth audio.
 """
 
 from __future__ import annotations
@@ -23,7 +23,11 @@ from PyQt6.QtWidgets import (
 )
 
 from . import settings as synth_settings
-from .firmware import read_firmware
+from .firmware import firmware_of
+from .link import LinkError, SynthLink
+from .panel import Panel
+from .protocol import Info
+from .remote import Remote
 from .synth import SynthSource, detect_synth
 from .takes import RenameError, Take, list_takes, rename_take, takes_folder
 from .waveform import PeakTrail, channel_peaks, wav_columns
@@ -36,10 +40,8 @@ TRAIL_COLUMNS_PER_SECOND = 20
 
 
 class Window(QMainWindow):
-    # (value or None, error text) from the MIDI worker thread
-    usb_level_known = pyqtSignal(object, str)
-    # (label or None, error text) from the MIDI worker thread
-    firmware_known = pyqtSignal(object, str)
+    # (event, payload) from the Remote's threads: see remote.py
+    remote_event = pyqtSignal(str, object)
     # (path, columns, seconds) from the waveform worker thread
     take_drawn = pyqtSignal(object, object, float)
 
@@ -54,7 +56,8 @@ class Window(QMainWindow):
         self.loopback: QProcess | None = None
         self.last_take: Path | None = None
         self._levels = [0.0, 0.0]
-        self._midi_busy = False
+        self.remote: Remote | None = None
+        self.remote_event.connect(self._remote_event)
 
         # Header: what is connected, and the two routing switches.
         title = QLabel("FM1 DESK")
@@ -63,7 +66,6 @@ class Window(QMainWindow):
         self.status.setObjectName("status")
         self.firmware = QLabel("")
         self.firmware.setObjectName("dim")
-        self.firmware_known.connect(self._firmware_known)
         self.passthrough_btn = QPushButton("MON  Passthrough")
         self.passthrough_btn.setCheckable(True)
         self.passthrough_btn.setChecked(self.settings.value("passthrough", True, bool))
@@ -77,7 +79,11 @@ class Window(QMainWindow):
             "MASTER knob only sets the Synth's speaker."
         )
         self.pc_only_btn.clicked.connect(self._pc_only_clicked)
-        self.usb_level_known.connect(self._usb_level_known)
+        self.panel_btn = QPushButton("Panel")
+        self.panel_btn.setCheckable(True)
+        self.panel_btn.setChecked(self.settings.value("panel", True, bool))
+        self.panel_btn.setToolTip("Show the Synth's sound and mixer, and change them from here")
+        self.panel_btn.toggled.connect(self._panel_toggled)
 
         header = QHBoxLayout()
         header.addWidget(title)
@@ -88,6 +94,7 @@ class Window(QMainWindow):
         header.addStretch(1)
         header.addWidget(self.passthrough_btn)
         header.addWidget(self.pc_only_btn)
+        header.addWidget(self.panel_btn)
 
         # Transport.
         self.start_btn = self._transport("⏮", "Back to the start (Home)", self._to_start)
@@ -141,6 +148,9 @@ class Window(QMainWindow):
         layout.setSpacing(10)
         layout.addLayout(header)
         layout.addWidget(bar)
+        self.panel = Panel()
+        self.panel.setVisible(self.panel_btn.isChecked())
+        layout.addWidget(self.panel)
         # Takes list beside the lane: click loads a Take, double-click (or Enter) plays it.
         takes_title = QLabel("TAKES")
         takes_title.setObjectName("dim")
@@ -173,7 +183,7 @@ class Window(QMainWindow):
         root = QWidget()
         root.setLayout(layout)
         self.setCentralWidget(root)
-        self.resize(1080, 460)
+        self.resize(1180, 820 if self.panel_btn.isChecked() else 460)
 
         # Playback of the chosen Take.
         self.audio_out = QAudioOutput(self)
@@ -215,7 +225,7 @@ class Window(QMainWindow):
             self._start_capture()
             if self.passthrough_btn.isChecked():
                 self._start_passthrough()
-            self._ask_synth(None)
+            self._start_remote()
         self._refresh()
 
     def _synth_lost(self) -> None:
@@ -226,6 +236,7 @@ class Window(QMainWindow):
         self.capture = self.loopback = None
         self.synth = None
         self._levels = [0.0, 0.0]
+        self._stop_remote()
 
     # Synth audio for the meter and Takes ------------------------------------
 
@@ -276,48 +287,71 @@ class Window(QMainWindow):
         ])
         self.loopback = proc
 
-    # PC only: the Synth's USB LEVEL setting -----------------------------------
+    # The Synth's MIDI port: the Panel, PC only and the firmware ------------------------
+
+    def _start_remote(self) -> None:
+        self._stop_remote()
+        remote = Remote(SynthLink(), lambda event, payload: self.remote_event.emit(event, payload))
+        try:
+            remote.start()
+        except LinkError as e:
+            self.panel.show_problem(f"The Panel cannot reach the Synth: {e}.")
+            self.note.setText(f"PC only unavailable: {e}")
+            return
+        self.remote = remote
+        self.panel.set_remote(remote)
+        self.panel.show_problem("Reading the Synth…")
+
+    def _stop_remote(self) -> None:
+        if self.remote is not None:
+            self.remote.stop()
+            self.remote = None
+        self.panel.set_remote(None)
+
+    def _remote_event(self, event: str, payload: object) -> None:
+        if self.remote is None or self.synth is None:
+            return
+        if event == "firmware":
+            assert isinstance(payload, Info)
+            self.firmware.setText(firmware_of(payload.text).label)
+            self.firmware.setToolTip(f"Firmware on the Synth: {payload.text}")
+            if payload.has_menu:
+                self.remote.usb_level(None)
+            else:
+                self.note.setText("PC only needs Felucca 1.0.4 or newer.")
+        elif event == "problem":
+            self.panel.show_problem(payload)
+            if payload is None:
+                self.panel.show_all()
+        elif event == "all":
+            self.panel.show_all()
+        elif event == "value":
+            self.panel.show_value(payload)
+        elif event == "mixer":
+            self.panel.show_mixer(payload)
+        elif event == "bpm":
+            self.panel.show_bpm()
+        elif event == "usb_level":
+            self._usb_level_known(*payload)
+        elif event == "error":
+            self.panel.reason.setText(f"The Synth did not take the last change: {payload}")
+
+    def _panel_toggled(self, on: bool) -> None:
+        self.settings.setValue("panel", on)
+        self.panel.setVisible(on)
+        if on and self.height() < 700:
+            self.resize(self.width(), 820)
 
     def _pc_only_clicked(self, on: bool) -> None:
-        self._ask_synth(synth_settings.USB_FIXED if on else synth_settings.USB_MASTER)
-
-    def _ask_synth(self, write: int | None) -> None:
-        """Read (write=None) or set USB LEVEL off the UI thread; amidi waits for the reply."""
-        if self._midi_busy:
+        if self.remote is None:
             return
-        self._midi_busy = True
         self.pc_only_btn.setEnabled(False)
-
-        def work() -> None:
-            # One amidi call at a time: the Synth's MIDI port opens to one program only.
-            try:
-                port = synth_settings.find_port()
-                if port is None:
-                    raise synth_settings.SettingsError("the Synth's MIDI port was not found")
-                if write is None:  # on connect: which firmware, then USB LEVEL
-                    try:
-                        self.firmware_known.emit(read_firmware(port).label, "")
-                    except synth_settings.SettingsError as e:
-                        self.firmware_known.emit(None, str(e))
-                value = (synth_settings.read_usb_level(port) if write is None
-                         else synth_settings.write_usb_level(port, write))
-                self.usb_level_known.emit(value, "")
-            except synth_settings.SettingsError as e:
-                self.usb_level_known.emit(None, str(e))
-
-        threading.Thread(target=work, daemon=True).start()
-
-    def _firmware_known(self, label: str | None, error: str) -> None:
-        if self.synth is None:
-            return
-        self.firmware.setText(label or "Firmware unknown")
-        self.firmware.setToolTip("Firmware on the Synth" if label else error)
+        self.remote.usb_level(synth_settings.USB_FIXED if on else synth_settings.USB_MASTER)
 
     def _usb_level_known(self, value: int | None, error: str) -> None:
-        self._midi_busy = False
         if self.synth is None:
             return
-        self.pc_only_btn.setEnabled(True)
+        self.pc_only_btn.setEnabled(value is not None)
         if value is None:
             self.note.setText(f"PC only unavailable: {error}")
             return
@@ -570,6 +604,7 @@ class Window(QMainWindow):
             self.take.close()
             self.take = None
         self.player.stop()
+        self._stop_remote()
         proc_capture, self.capture = self.capture, None
         self._stop(proc_capture)
         self._stop(self.loopback)

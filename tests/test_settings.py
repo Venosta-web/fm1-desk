@@ -1,9 +1,15 @@
 import pytest
 
-from fm1desk.settings import (
-    MENU_DESC, MENU_SET, SettingsError, find_reply, from_v14, parse_desc_value,
-    parse_set_value, read_request, set_request, v14,
-)
+from fm1desk.protocol import from_v14, split, v14
+from fm1desk.settings import SettingsError, parse_desc_value, parse_set_value, read_request, set_request
+
+
+def find_reply(received: bytes, cmd: int) -> bytes | None:
+    start = received.find(bytes((0xF0, 0x7D, 0x46, 0x4C, cmd)))
+    if start == -1:
+        return None
+    parts = split(received[start:received.index(0xF7, start) + 1])
+    return parts[1] if parts else None
 
 
 def test_v14_round_trip():
@@ -26,44 +32,20 @@ SET_REPLY = bytes.fromhex("82 3C 00 F0 7D 46 4C 49 04 0A 01 40 F7")
 
 
 def test_reads_usb_level_from_desc_reply():
-    assert parse_desc_value(find_reply(DESC_REPLY, MENU_DESC)) == 0
+    assert parse_desc_value(find_reply(DESC_REPLY, 0x48)) == 0
 
 
 def test_reads_value_from_set_reply():
-    assert parse_set_value(find_reply(SET_REPLY, MENU_SET)) == 1
+    assert parse_set_value(find_reply(SET_REPLY, 0x49)) == 1
 
 
 def test_old_firmware_errors():
     # The pre-1.0 beta answered MENU_SET with "49 7F 01".
     with pytest.raises(SettingsError):
-        parse_set_value(find_reply(bytes.fromhex("F0 7D 46 4C 49 7F 01 F7"), MENU_SET))
+        parse_set_value(find_reply(bytes.fromhex("F0 7D 46 4C 49 7F 01 F7"), 0x49))
     with pytest.raises(SettingsError):
         parse_desc_value(bytes([10, 127]))
 
 
 def test_no_reply():
-    assert find_reply(bytes.fromhex("92 3C 64 82 3C 00"), MENU_SET) is None
-
-
-def test_exchange_returns_while_notes_keep_streaming(tmp_path, monkeypatch):
-    """A playing sequencer never lets amidi's -t run out: the reply must be taken as it arrives."""
-    import os
-    import stat
-    import time
-
-    from fm1desk.settings import exchange
-
-    fake = tmp_path / "amidi"
-    fake.write_text(
-        "#!/bin/sh\n"
-        "printf '92 3C 64\\n82 3C 00\\nF0 7D 46 4C 48 0A 0A 00 00 40 00 40 01 40 F7'\n"
-        # amidi ends the reply's line only at the next message; here that comes after a pause
-        "sleep 0.7\n"
-        "while true; do printf '\\n92 3C 64'; sleep 0.05; done\n"
-    )
-    fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
-    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
-    started = time.monotonic()
-    reply = exchange("hw:9,0,0", read_request(10), MENU_DESC, wait=1.0)
-    assert time.monotonic() - started < 0.5
-    assert parse_desc_value(reply) == 0
+    assert find_reply(bytes.fromhex("92 3C 64 82 3C 00"), 0x49) is None

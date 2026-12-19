@@ -8,11 +8,36 @@ computer over USB. FM1 Desk lets you:
 - **Record Takes**: save WAV files at the synth's own sample rate in `~/Music/FM1/`
 - **PC only**: hear the synth on the computer while its own speaker stays quiet
 - **Watch the level**: a meter shows the synth's signal whenever it is plugged in
+- **Panel**: see and change the synth's sound and mixer from the desk, and follow what you turn on
+  the synth as you turn it
 
 It finds the synth by itself: plug it in and Passthrough starts. The app remembers whether you
 left Passthrough on or off.
 
 Not affiliated with M-VAVE or Hügelton Instruments.
+
+## The Panel
+
+The Panel shows the selected Track's sound and the mixer of all four Tracks, and changes them as
+turning a knob on the synth would:
+
+- **T1–T4** select a Track, on the synth too. Each Track has its own LEVEL, PAN and **M**ute.
+- The engine and preset pickers load a sound onto the selected Track, the same as on the synth:
+  factory presets first, then your user presets for that engine. **◀ ▶** step through them.
+- **TEMPO** sets the synth's tempo.
+- The tabs hold the sound's controls: the engine's own page, ENV, LFO, VOICE, FX and MOD. Names,
+  units and value lists come from the synth, so they read as they do on its screen.
+
+On a knob, drag up or down (hold Shift for fine steps), scroll, or double-click to type a value.
+Whatever you change on the synth shows up on the Panel straight away. While you hold a Panel control,
+it ignores the synth until you let go.
+
+The Panel draws the synth's values, not its screen: the firmware cannot send its display, so the Panel
+does not follow which page the synth shows. Changes made on the Panel are not saved on the synth until
+you save there (SAVE), as with its own knobs. **Panel** in the header shows or hides it, and the app
+remembers which.
+
+The Panel needs Felucca 1.0.4 or newer. Hortator may work but has not been tried.
 
 ## Hear it on the computer only
 
@@ -26,13 +51,15 @@ from the knob (or a plug in the headphone jack). The setting is stored on the sy
 changed under **Menu → AUDIO → USB LEVEL** or in the
 [Felucca web editor](https://hugelton.github.io/Felucca/webapp/editor/).
 
-PC only needs Felucca 1.0.4 or newer and the synth's MIDI port free: close the web editor or
-installer first, since Chrome holds the port while one is open.
+PC only needs Felucca 1.0.4 or newer.
+
+FM1 Desk talks to the synth through the ALSA sequencer, which shares the MIDI port: the Felucca web
+editor and installer keep working while the app runs.
 
 ## Requirements
 
 - Linux with PipeWire, including `pw-record`, `pw-loopback` and `pactl` (`pipewire-pulse`)
-- `amidi` (alsa-utils) for PC only
+- The ALSA sequencer (the `snd-seq` kernel module, loaded on every common desktop) for the Panel and PC only
 - Python 3.10 or newer
 - The FM-1 running Felucca, or its fork Hortator, connected by USB
 
@@ -75,7 +102,8 @@ uv run --extra test pytest
 uv run fm1-desk
 ```
 
-`CONTEXT.md` defines the words the project uses: Synth, Synth audio, Passthrough, Take and so on.
+`CONTEXT.md` defines the words the project uses: Synth, Synth audio, Passthrough, Take, Panel and so on.
+`docs/adr/` records the decisions that shape the app.
 
 ## License
 
