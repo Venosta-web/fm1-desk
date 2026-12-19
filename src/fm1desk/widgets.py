@@ -33,6 +33,12 @@ QPushButton#transport { font-size: 15pt; min-width: 44px; padding: 4px 10px; }
 QPushButton#rec { font-size: 15pt; min-width: 44px; padding: 4px 10px; color: #e0605a; }
 QPushButton#rec:checked { background: #5a1f1d; border-color: #e0605a; color: #ffd9d6; }
 QLabel#dim { color: #6b7280; }
+QListWidget {
+    background: #1f2229; border: none; border-radius: 6px; padding: 4px; outline: 0;
+}
+QListWidget::item { padding: 6px 8px; border-radius: 4px; color: #c9ced8; }
+QListWidget::item:hover { background: #262a33; }
+QListWidget::item:selected { background: #1f4a45; color: #e6fffb; }
 QLabel#status { color: #8a93a3; }
 """
 

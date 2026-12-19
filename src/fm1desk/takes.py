@@ -6,6 +6,7 @@ import array
 import math
 import subprocess
 import wave
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
@@ -79,3 +80,29 @@ def _unique(path: Path) -> Path:
     while (candidate := path.with_stem(f"{path.stem}-{n}")).exists():
         n += 1
     return candidate
+
+
+@dataclass(frozen=True)
+class TakeFile:
+    """A saved Take as the Takes list shows it."""
+
+    path: Path
+    seconds: float
+    modified: float
+
+
+def list_takes(folder: Path, skip: Path | None = None) -> list[TakeFile]:
+    """Every WAV in the Takes folder, newest first; `skip` leaves out the Take being recorded."""
+    if not folder.is_dir():
+        return []
+    found = []
+    for path in folder.glob("*.wav"):
+        if skip is not None and path == skip:
+            continue
+        try:
+            with wave.open(str(path)) as wav:
+                seconds = wav.getnframes() / wav.getframerate()
+            found.append(TakeFile(path, seconds, path.stat().st_mtime))
+        except (OSError, EOFError, wave.Error):
+            continue  # not a readable WAV
+    return sorted(found, key=lambda t: t.modified, reverse=True)

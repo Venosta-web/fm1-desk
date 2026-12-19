@@ -59,3 +59,19 @@ def test_take_never_overwrites(tmp_path):
     first = Take(tmp_path, 48000, 2, started).close()
     second = Take(tmp_path, 48000, 2, started).close()
     assert first != second and second.name == "fm1-2026-12-19_19-30-05-2.wav"
+
+
+def test_list_takes_newest_first_with_lengths(tmp_path):
+    import os
+    from fm1desk.takes import list_takes
+    old = Take(tmp_path, 48000, 2, datetime(2026, 12, 19, 10, 0, 0))
+    old.write(bytes(4 * 48000))  # one second
+    old_path = old.close()
+    os.utime(old_path, (1, 1))
+    new_path = Take(tmp_path, 48000, 2, datetime(2026, 12, 19, 11, 0, 0)).close()
+    (tmp_path / "broken.wav").write_bytes(b"not audio")
+    takes = list_takes(tmp_path)
+    assert [t.path for t in takes] == [new_path, old_path]
+    assert takes[1].seconds == 1.0
+    assert list_takes(tmp_path, skip=new_path)[0].path == old_path
+    assert list_takes(tmp_path / "missing") == []

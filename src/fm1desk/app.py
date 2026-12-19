@@ -1,7 +1,7 @@
 """The FM1 Desk window: a small DAW-style desk for the Synth.
 
 Passthrough and PC only in the header, a transport (to start, play, stop, record) with a clock,
-the Take lane showing the last Take's waveform (click to seek) or the Take being recorded, and a
+a Takes list, the Take lane showing the chosen Take's waveform (click to seek) or the Take being recorded, and a
 stereo meter of the Synth audio.
 """
 
@@ -12,17 +12,20 @@ import sys
 import threading
 from pathlib import Path
 
-from PyQt6.QtCore import QProcess, QSettings, Qt, QTimer, QUrl, pyqtSignal
+from datetime import datetime
+
+from PyQt6.QtCore import QFileSystemWatcher, QProcess, QSettings, Qt, QTimer, QUrl, pyqtSignal
 from PyQt6.QtGui import QCloseEvent, QDesktopServices, QKeySequence, QShortcut
 from PyQt6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PyQt6.QtWidgets import (
-    QApplication, QFrame, QHBoxLayout, QLabel, QMainWindow, QPushButton, QVBoxLayout, QWidget,
+    QApplication, QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMainWindow,
+    QPushButton, QVBoxLayout, QWidget,
 )
 
 from . import settings as synth_settings
 from .firmware import read_firmware
 from .synth import SynthSource, detect_synth
-from .takes import Take, takes_folder
+from .takes import Take, list_takes, takes_folder
 from .waveform import PeakTrail, channel_peaks, wav_columns
 from .widgets import STYLE, StereoMeter, TimeDisplay, WaveformView, db_text
 
@@ -88,7 +91,7 @@ class Window(QMainWindow):
 
         # Transport.
         self.start_btn = self._transport("⏮", "Back to the start (Home)", self._to_start)
-        self.play_btn = self._transport("▶", "Play the last Take (Space)", self._play_pause)
+        self.play_btn = self._transport("▶", "Play the chosen Take (Space)", self._play_pause)
         self.stop_btn = self._transport("■", "Stop", self._stop_clicked)
         self.record_btn = self._transport("●", "Record a Take (R)", self._record_clicked)
         self.record_btn.setObjectName("rec")
@@ -138,15 +141,36 @@ class Window(QMainWindow):
         layout.setSpacing(10)
         layout.addLayout(header)
         layout.addWidget(bar)
-        layout.addWidget(self.lane, 1)
+        # Takes list beside the lane: click loads a Take, double-click (or Enter) plays it.
+        takes_title = QLabel("TAKES")
+        takes_title.setObjectName("dim")
+        takes_title.setStyleSheet("letter-spacing: 2px; font-weight: 600;")
+        self.take_list = QListWidget()
+        self.take_list.setMinimumWidth(250)
+        self.take_list.setMaximumWidth(300)
+        self.take_list.itemClicked.connect(lambda item: self._pick_take(item, play=False))
+        self.take_list.itemActivated.connect(lambda item: self._pick_take(item, play=True))
+        browser = QVBoxLayout()
+        browser.setSpacing(4)
+        browser.addWidget(takes_title)
+        browser.addWidget(self.take_list, 1)
+        lane_row = QHBoxLayout()
+        lane_row.setSpacing(10)
+        lane_row.addLayout(browser)
+        lane_row.addWidget(self.lane, 1)
+        self.watcher = QFileSystemWatcher(self)
+        self.watcher.directoryChanged.connect(lambda *_: self._list_soon.start())
+        self._list_soon = QTimer(self, singleShot=True, interval=400, timeout=self._fill_take_list)
+
+        layout.addLayout(lane_row, 1)
         layout.addLayout(meter_row)
         layout.addWidget(self.note)
         root = QWidget()
         root.setLayout(layout)
         self.setCentralWidget(root)
-        self.resize(820, 400)
+        self.resize(1080, 460)
 
-        # Playback of the last Take.
+        # Playback of the chosen Take.
         self.audio_out = QAudioOutput(self)
         self.player = QMediaPlayer(self)
         self.player.setAudioOutput(self.audio_out)
@@ -161,6 +185,7 @@ class Window(QMainWindow):
         self._poll.start()
         self._meter_timer = QTimer(self, interval=METER_TICK_MS, timeout=self._tick)
         self._meter_timer.start()
+        self._fill_take_list()
         self._load_newest_take()
         self._check_synth()
 
@@ -326,9 +351,10 @@ class Window(QMainWindow):
         self.take = self.trail = None
         if cut_short:
             self.note.setText(f"{path.name} was cut short: the Synth was unplugged. What was recorded is saved.")
+        self._fill_take_list()
         self._load_take(path)
 
-    # The last Take: drawing and playback --------------------------------------
+    # Takes: the list, drawing and playback --------------------------------------
 
     def _load_newest_take(self) -> None:
         folder = takes_folder()
@@ -336,8 +362,45 @@ class Window(QMainWindow):
         if takes:
             self._load_take(takes[-1])
 
+    def _fill_take_list(self) -> None:
+        folder = takes_folder()
+        if folder.is_dir() and str(folder) not in self.watcher.directories():
+            self.watcher.addPath(str(folder))
+        recording = self.take.path if self.take is not None else None
+        self.take_list.clear()
+        for t in list_takes(folder, skip=recording):
+            when = datetime.fromtimestamp(t.modified).strftime("%d %b %H:%M")
+            item = QListWidgetItem(f"{t.path.stem}\n{_clock(t.seconds)}  ·  {when}")
+            item.setData(Qt.ItemDataRole.UserRole, str(t.path))
+            item.setToolTip(str(t.path))
+            self.take_list.addItem(item)
+        if not self.take_list.count():
+            empty = QListWidgetItem("No Takes yet")
+            empty.setFlags(Qt.ItemFlag.NoItemFlags)
+            self.take_list.addItem(empty)
+        self._select_in_list()
+
+    def _select_in_list(self) -> None:
+        for i in range(self.take_list.count()):
+            item = self.take_list.item(i)
+            if self.last_take is not None and item.data(Qt.ItemDataRole.UserRole) == str(self.last_take):
+                self.take_list.setCurrentItem(item)
+                return
+        self.take_list.clearSelection()
+
+    def _pick_take(self, item: QListWidgetItem, play: bool) -> None:
+        path = item.data(Qt.ItemDataRole.UserRole)
+        if not path or self.take is not None:
+            return
+        if Path(path) != self.last_take:
+            self._load_take(Path(path))
+        if play:
+            self.player.setPosition(0)
+            self.player.play()
+
     def _load_take(self, path: Path) -> None:
         self.last_take = path
+        self._select_in_list()
         self.player.stop()
         self.player.setSource(QUrl.fromLocalFile(str(path)))
         self.take_name.setText(path.name)
@@ -359,7 +422,7 @@ class Window(QMainWindow):
         if path != self.last_take or self.take is not None:
             return
         self._take_seconds = seconds
-        self.take_length.setText(f"{_clock(seconds)} · last Take")
+        self.take_length.setText(_clock(seconds))
         self.lane.set_empty_text("Empty Take")
         self.lane.show_take(columns, path.name)
 
