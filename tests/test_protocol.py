@@ -1,5 +1,7 @@
 from fm1desk import protocol as p
 
+from fake_synth import sloop_info
+
 # Replies captured from a FM-1 running Felucca v1.8.5, over the ALSA sequencer.
 INFO = (b'FELUCCA v1.8.5\x00\x0er\x1b@jANALOG\x00-\x00PHASE\x00LOFI\x00SAMPLE\x00VOICE\x00TRIO\x00WHEEL\x00GRAIN'
         b'\x00PHYS\x00DRUM\x00NOISE\x00FM6\x00SLICE\x00\x04\x10U\x01\tM\x01@\x01B\x01\x03F\x01\x08\x00S\x01\x03'
@@ -24,6 +26,32 @@ def test_info_of_felucca_1_8_5():
     assert (info.p_count, info.g_count, info.p_e0, info.tracks) == (114, 27, 106, 4)
     assert info.engines[0] == "ANALOG" and info.engines[1] == "-" and len(info.engines) == 14
     assert info.has_menu and info.tags[0x4E] == b"!"  # 33 MENU settings
+
+
+def test_felucca_is_not_sloop_and_its_drum_track_is_the_drum_engine():
+    info = p.parse_info(INFO)
+    assert not info.sloop and info.drum_engine == 10
+
+
+# INFO captured from a FM-1 running SLOOP 2.8.5, over the ALSA sequencer.
+SLOOP_INFO = (b'FELUCCA SLOOP 2.8.5\x00\x0cG2@?ANALOG\x00DIGITAL\x00PHASE\x00LOFI\x00SAMPLE\x00VOICE\x00TRIO\x00'
+              b'WHEEL\x00GRAIN\x00FM6\x00PHYS\x00NOISE\x00\x04\x0c')
+
+
+def test_the_fake_sloop_info_is_the_real_one():
+    assert sloop_info() == SLOOP_INFO
+
+
+def test_info_of_sloop_has_no_menu_and_a_drum_track_past_its_engines():
+    info = p.parse_info(SLOOP_INFO)
+    assert info.sloop and not info.has_menu
+    assert (info.p_count, info.p_e0, info.tracks, len(info.engines)) == (71, 63, 4, 12)
+    assert info.drum_engine == 12
+
+
+def test_sloop_release_builds_are_told_by_their_info_not_their_text():
+    info = p.parse_info(sloop_info("FELUCCA 2.8.5 BETA"))
+    assert info.sloop and not info.has_menu
 
 
 def test_info_of_an_old_beta_has_no_tracks():

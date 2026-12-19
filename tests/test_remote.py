@@ -7,7 +7,7 @@ from fm1desk import protocol as p
 from fm1desk.link import LinkError, SynthLink
 from fm1desk.remote import Remote
 
-from fake_synth import P_E0, FakeSynth
+from fake_synth import P_E0, SLOOP_P_E0, FakeSynth, sloop_info
 
 
 class Events:
@@ -151,6 +151,47 @@ def test_usb_level_through_the_link(remote, synth):
 def test_pings_while_idle(remote, synth):
     time.sleep(0.6)
     assert sum(1 for c, _ in synth.requests if c == p.PING) >= 2
+
+
+@pytest.fixture
+def sloop():
+    synth = FakeSynth(info=sloop_info(), sloop=True)
+    events = Events()
+    r = Remote(SynthLink(open_port=synth.open, timeout=0.3, ping_every=0.2), events)
+    r.events = events
+    r.start()
+    events.wait("all")
+    yield r, synth
+    r.stop()
+
+
+def test_sloop_gets_the_panel_and_no_menu_commands(sloop):
+    remote, synth = sloop
+    remote.events.wait("problem", None)
+    assert remote.view().ready
+    assert (p.WATCH, bytes([3])) in synth.requests
+    assert not [c for c, _ in synth.requests if c in (p.MENU_DESC, p.MENU_SET)]
+
+
+def test_sloop_sections_follow_its_own_parameter_ids(sloop):
+    remote, _ = sloop
+    v = remote.view()
+    sections = dict(v.sections())
+    assert [t for t, _ in v.sections()] == ["ANALOG", "ENV", "LFO", "VOICE", "FX"]  # no MOD matrix
+    assert [SLOOP_P_E0, 58] == [row[0] for row in sections["ANALOG"]]  # its E0, then its filter TYPE
+    assert sections["VOICE"][1] == [49, 50, 51, 52]  # CHORD FILT STRUM VLEAD
+    assert sections["FX"][1] == [53, 54, 55, 56, 57]  # its INSERT
+    assert 59 in sections["ENV"][0]  # ESYNC
+
+
+def test_sloop_drum_track_has_no_engine_names(sloop):
+    remote, synth = sloop
+    remote.select_track(3)
+    remote.events.wait("all", count=2)
+    v = remote.view()
+    assert v.selected == 3 and v.engine == 12 and v.engine_name(12) == "DRUM"
+    assert v.factory == [] and v.sections()[0][0] == "DRUM"
+    assert (p.NAMES, bytes([12])) not in synth.requests
 
 
 def test_old_firmware_gets_a_reason_not_a_panel():

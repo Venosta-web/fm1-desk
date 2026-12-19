@@ -116,11 +116,20 @@ class Info:
     p_e0: int
     tracks: int  # 0: firmware before tracks
     tags: dict[int, bytes] = field(default_factory=dict)
+    sloop: bool = False  # SLOOP (github.com/isod89/sloop-fm1), not Felucca itself
 
     @property
     def has_menu(self) -> bool:
-        """MENU settings arrived with Felucca 1.0.4, the oldest firmware the Panel supports."""
-        return TAG_MENU in self.tags
+        """MENU settings arrived with Felucca 1.0.4, the oldest Felucca the Panel supports.
+
+        SLOOP has none: its commands 72 and 73 are its SYN drum kits', not MENU_DESC and MENU_SET.
+        """
+        return TAG_MENU in self.tags and not self.sloop
+
+    @property
+    def drum_engine(self) -> int:
+        """The engine byte of the drum track: Felucca's DRUM engine; SLOOP's, one past its engines."""
+        return self.engines.index("DRUM") if "DRUM" in self.engines else len(self.engines)
 
 
 def parse_info(args: bytes) -> Info:
@@ -134,8 +143,10 @@ def parse_info(args: bytes) -> Info:
     except ProtocolError:  # early betas end after the version
         return Info(text, (), 0, 0, 0, 0)
     tracks = r.byte() if r.more() else 0
-    if r.more():
-        r.byte()  # CHAIN_ROWS
+    after_tracks = r.byte() if r.more() else None  # Felucca: CHAIN_ROWS; SLOOP: its protocol version
+    # SLOOP's INFO ends with its protocol version; Felucca's goes on with tagged blocks. Its release
+    # builds call themselves "FELUCCA 2.8.5 BETA", so the text alone does not tell.
+    sloop = "SLOOP" in text.upper() or (tracks > 0 and after_tracks is not None and not r.more())
     tags: dict[int, bytes] = {}
     while r.more():  # a tag this app does not know ends the reading: its length is unknown
         try:
@@ -145,7 +156,7 @@ def parse_info(args: bytes) -> Info:
             tags[tag] = bytes(r.byte() for _ in range(TAG_LENGTHS[tag]))
         except ProtocolError:
             break
-    return Info(text, engines, p_count, g_count, p_e0, tracks, tags)
+    return Info(text, engines, p_count, g_count, p_e0, tracks, tags, sloop)
 
 
 # Parameters ------------------------------------------------------------------------
