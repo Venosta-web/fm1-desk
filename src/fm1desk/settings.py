@@ -7,8 +7,10 @@ MENU_SET (73) to change it. Settings are named by id; USB LEVEL is id 10 (0 MAST
 
 from __future__ import annotations
 
+import os
 import re
 import select
+import signal
 import subprocess
 import time
 
@@ -95,32 +97,37 @@ def exchange(port: str, request: bytes, cmd: int, wait: float = 1.0) -> bytes:
     """Send one SysEx request and return the reply's arguments."""
     # amidi's -t ends only after the port has been quiet that long, which never happens while the
     # Synth's sequencer plays and sends notes. So read until the reply arrives, then stop amidi.
-    # stdbuf: amidi buffers a pipe until it exits; line buffering hands each message over at once.
+    # stdbuf -o0: amidi buffers a pipe, and it ends a SysEx line only after a pause, so read its
+    # output unbuffered as raw chunks rather than lines.
     hexed = " ".join(f"{b:02X}" for b in request)
     try:
         proc = subprocess.Popen(
-            ["stdbuf", "-oL", "amidi", "-p", port, "-S", hexed, "-d", "-t", str(wait)],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            ["stdbuf", "-o0", "amidi", "-p", port, "-S", hexed, "-d", "-t", str(wait)],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
         )
     except OSError as e:
         raise SettingsError(f"could not reach the Synth's MIDI port: {e}") from e
     deadline = time.monotonic() + wait + 2
-    received = bytearray()
+    text = ""
     reply = None
     try:
+        fd = proc.stdout.fileno()
         while reply is None and time.monotonic() < deadline:
-            ready, _, _ = select.select([proc.stdout], [], [], max(0.0, deadline - time.monotonic()))
+            ready, _, _ = select.select([fd], [], [], max(0.0, deadline - time.monotonic()))
             if not ready:
                 break
-            line = proc.stdout.readline()
-            if not line:
+            chunk = os.read(fd, 65536)
+            if not chunk:
                 break
-            received += bytes(int(tok, 16) for tok in line.split() if re.fullmatch(r"[0-9A-Fa-f]{2}", tok))
-            reply = find_reply(bytes(received), cmd)
+            text += chunk.decode("ascii", errors="replace")
+            # Bytes are printed as two hex digits; a half-printed one fails the match until it completes.
+            received = bytes(int(tok, 16) for tok in text.split() if re.fullmatch(r"[0-9A-Fa-f]{2}", tok))
+            reply = find_reply(received, cmd)
     finally:
         if proc.poll() is None:
-            proc.terminate()
-        _, err = proc.communicate(timeout=2)
+            os.killpg(proc.pid, signal.SIGTERM)  # the whole group: nothing may keep the pipes open
+        _, err_bytes = proc.communicate(timeout=2)
+    err = err_bytes.decode(errors="replace")
     if reply is None and "busy" in err.lower():
         raise SettingsError("the Synth's MIDI port is in use by another program (close the web editor)")
     if reply is None:
