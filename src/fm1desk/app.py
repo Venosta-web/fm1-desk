@@ -1,33 +1,41 @@
-"""The FM1 Desk window: Passthrough, Takes and a level meter for the Synth."""
+"""The FM1 Desk window: a small DAW-style desk for the Synth.
+
+Passthrough and PC only in the header, a transport (to start, play, stop, record) with a clock,
+the Take lane showing the last Take's waveform (click to seek) or the Take being recorded, and a
+stereo meter of the Synth audio.
+"""
 
 from __future__ import annotations
 
-import math
 import signal
 import sys
 import threading
+from pathlib import Path
 
 from PyQt6.QtCore import QProcess, QSettings, Qt, QTimer, QUrl, pyqtSignal
-from PyQt6.QtGui import QCloseEvent, QDesktopServices
+from PyQt6.QtGui import QCloseEvent, QDesktopServices, QKeySequence, QShortcut
+from PyQt6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PyQt6.QtWidgets import (
-    QApplication, QHBoxLayout, QLabel, QMainWindow, QProgressBar, QPushButton,
-    QVBoxLayout, QWidget,
+    QApplication, QFrame, QHBoxLayout, QLabel, QMainWindow, QPushButton, QVBoxLayout, QWidget,
 )
 
 from . import settings as synth_settings
 from .synth import SynthSource, detect_synth
-from .takes import Take, peak_dbfs, takes_folder
+from .takes import Take, takes_folder
+from .waveform import PeakTrail, channel_peaks, wav_columns
+from .widgets import STYLE, StereoMeter, TimeDisplay, WaveformView, db_text
 
 PASSTHROUGH_LATENCY_MS = 10
 POLL_MS = 1500
-METER_FLOOR_DB = -60.0
-METER_DECAY_DB = 1.2  # per meter tick
 METER_TICK_MS = 30
+TRAIL_COLUMNS_PER_SECOND = 20
 
 
 class Window(QMainWindow):
     # (value or None, error text) from the MIDI worker thread
     usb_level_known = pyqtSignal(object, str)
+    # (path, columns, seconds) from the waveform worker thread
+    take_drawn = pyqtSignal(object, object, float)
 
     def __init__(self) -> None:
         super().__init__()
@@ -35,17 +43,23 @@ class Window(QMainWindow):
         self.settings = QSettings("fm1-desk", "fm1-desk")
         self.synth: SynthSource | None = None
         self.take: Take | None = None
+        self.trail: PeakTrail | None = None
         self.capture: QProcess | None = None
         self.loopback: QProcess | None = None
-        self._peak = -math.inf
-        self._shown = METER_FLOOR_DB
+        self.last_take: Path | None = None
+        self._levels = [0.0, 0.0]
+        self._midi_busy = False
 
+        # Header: what is connected, and the two routing switches.
+        title = QLabel("FM1 DESK")
+        title.setStyleSheet("font-weight: 700; letter-spacing: 2px; color: #e6e9ef;")
         self.status = QLabel()
-        self.passthrough_btn = QPushButton("Passthrough")
+        self.status.setObjectName("status")
+        self.passthrough_btn = QPushButton("MON  Passthrough")
         self.passthrough_btn.setCheckable(True)
         self.passthrough_btn.setChecked(self.settings.value("passthrough", True, bool))
+        self.passthrough_btn.setToolTip("Hear the Synth through the computer's speakers")
         self.passthrough_btn.toggled.connect(self._passthrough_toggled)
-
         self.pc_only_btn = QPushButton("PC only")
         self.pc_only_btn.setCheckable(True)
         self.pc_only_btn.setEnabled(False)
@@ -54,52 +68,101 @@ class Window(QMainWindow):
             "MASTER knob only sets the Synth's speaker."
         )
         self.pc_only_btn.clicked.connect(self._pc_only_clicked)
-        self.pc_only_note = QLabel("")
-        self.pc_only_note.setWordWrap(True)
         self.usb_level_known.connect(self._usb_level_known)
-        self._midi_busy = False
 
-        self.record_btn = QPushButton("● Record")
-        self.record_btn.clicked.connect(self._record_clicked)
-        self.clock = QLabel("")
+        header = QHBoxLayout()
+        header.addWidget(title)
+        header.addSpacing(12)
+        header.addWidget(self.status)
+        header.addStretch(1)
+        header.addWidget(self.passthrough_btn)
+        header.addWidget(self.pc_only_btn)
 
-        self.meter = QProgressBar()
-        self.meter.setRange(int(METER_FLOOR_DB * 10), 0)
-        self.meter.setTextVisible(False)
-        self.meter_label = QLabel("–∞ dB")
-        self.meter_label.setMinimumWidth(60)
-        self.meter_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-
-        self.last_take = QLabel("No Take yet")
-        self.last_take.setWordWrap(True)
-        open_btn = QPushButton("Open Takes folder")
+        # Transport.
+        self.start_btn = self._transport("⏮", "Back to the start (Home)", self._to_start)
+        self.play_btn = self._transport("▶", "Play the last Take (Space)", self._play_pause)
+        self.stop_btn = self._transport("■", "Stop", self._stop_clicked)
+        self.record_btn = self._transport("●", "Record a Take (R)", self._record_clicked)
+        self.record_btn.setObjectName("rec")
+        self.record_btn.setCheckable(True)
+        self.time = TimeDisplay()
+        self.take_name = QLabel("No Take yet")
+        self.take_length = QLabel("")
+        self.take_length.setObjectName("dim")
+        take_info = QVBoxLayout()
+        take_info.setSpacing(0)
+        take_info.addWidget(self.take_name)
+        take_info.addWidget(self.take_length)
+        open_btn = QPushButton("Takes folder")
+        open_btn.setToolTip("Open the Takes folder")
         open_btn.clicked.connect(self._open_folder)
 
-        controls = QHBoxLayout()
-        controls.addWidget(self.passthrough_btn)
-        controls.addWidget(self.pc_only_btn)
-        controls.addWidget(self.record_btn)
-        controls.addWidget(self.clock)
+        bar = QFrame()
+        bar.setObjectName("bar")
+        transport = QHBoxLayout(bar)
+        transport.setContentsMargins(10, 8, 10, 8)
+        for btn in (self.start_btn, self.play_btn, self.stop_btn, self.record_btn):
+            transport.addWidget(btn)
+        transport.addSpacing(10)
+        transport.addWidget(self.time)
+        transport.addSpacing(10)
+        transport.addLayout(take_info, 1)
+        transport.addWidget(open_btn)
+
+        # Take lane and meter.
+        self.lane = WaveformView()
+        self.lane.seek_requested.connect(self._seek)
+        self.take_drawn.connect(self._take_drawn)
+        self.meter = StereoMeter()
+        self.meter_db = QLabel("–∞ dB")
+        self.meter_db.setObjectName("dim")
+        self.meter_db.setMinimumWidth(56)
+        self.meter_db.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         meter_row = QHBoxLayout()
         meter_row.addWidget(self.meter, 1)
-        meter_row.addWidget(self.meter_label)
+        meter_row.addWidget(self.meter_db)
+        self.note = QLabel("")
+        self.note.setObjectName("dim")
+        self.note.setWordWrap(True)
+
         layout = QVBoxLayout()
-        layout.addWidget(self.status)
-        layout.addLayout(controls)
+        layout.setContentsMargins(14, 12, 14, 12)
+        layout.setSpacing(10)
+        layout.addLayout(header)
+        layout.addWidget(bar)
+        layout.addWidget(self.lane, 1)
         layout.addLayout(meter_row)
-        layout.addWidget(self.pc_only_note)
-        layout.addWidget(self.last_take)
-        layout.addWidget(open_btn)
+        layout.addWidget(self.note)
         root = QWidget()
         root.setLayout(layout)
         self.setCentralWidget(root)
-        self.resize(420, 200)
+        self.resize(820, 400)
+
+        # Playback of the last Take.
+        self.audio_out = QAudioOutput(self)
+        self.player = QMediaPlayer(self)
+        self.player.setAudioOutput(self.audio_out)
+        self.player.positionChanged.connect(self._position_changed)
+        self.player.playbackStateChanged.connect(lambda *_: self._refresh())
+
+        QShortcut(QKeySequence(Qt.Key.Key_Space), self, activated=self._play_pause)
+        QShortcut(QKeySequence(Qt.Key.Key_R), self, activated=self._record_shortcut)
+        QShortcut(QKeySequence(Qt.Key.Key_Home), self, activated=self._to_start)
 
         self._poll = QTimer(self, interval=POLL_MS, timeout=self._check_synth)
         self._poll.start()
-        self._meter_timer = QTimer(self, interval=METER_TICK_MS, timeout=self._update_meter)
+        self._meter_timer = QTimer(self, interval=METER_TICK_MS, timeout=self._tick)
         self._meter_timer.start()
+        self._load_newest_take()
         self._check_synth()
+
+    def _transport(self, text: str, tip: str, slot) -> QPushButton:
+        btn = QPushButton(text)
+        btn.setObjectName("transport")
+        btn.setToolTip(tip)
+        btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)  # keep Space for play / pause
+        btn.clicked.connect(slot)
+        return btn
 
     # Synth presence ---------------------------------------------------------
 
@@ -124,7 +187,7 @@ class Window(QMainWindow):
         self._stop(self.loopback)
         self.capture = self.loopback = None
         self.synth = None
-        self._peak = -math.inf
+        self._levels = [0.0, 0.0]
 
     # Synth audio for the meter and Takes ------------------------------------
 
@@ -141,12 +204,15 @@ class Window(QMainWindow):
         self.capture = proc
 
     def _audio_arrived(self) -> None:
-        if self.capture is None:
+        if self.capture is None or self.synth is None:
             return
         chunk = bytes(self.capture.readAllStandardOutput())
-        self._peak = max(self._peak, peak_dbfs(chunk))
+        peaks = channel_peaks(chunk, self.synth.channels)
+        self._levels = [max(a, b) for a, b in zip(self._levels, peaks + peaks[-1:])]
         if self.take is not None:
             self.take.write(chunk)
+            assert self.trail is not None
+            self.trail.add(chunk)
 
     def _capture_ended(self) -> None:
         if self.sender() is self.capture:  # not a stop we asked for
@@ -201,36 +267,112 @@ class Window(QMainWindow):
         self._midi_busy = False
         if self.synth is None:
             return
+        self.pc_only_btn.setEnabled(True)
         if value is None:
-            self.pc_only_btn.setEnabled(True)
-            self.pc_only_note.setText(f"PC only unavailable: {error}")
+            self.note.setText(f"PC only unavailable: {error}")
             return
         fixed = value == synth_settings.USB_FIXED
-        self.pc_only_btn.setEnabled(True)
         self.pc_only_btn.setChecked(fixed)
-        self.pc_only_note.setText(
+        self.note.setText(
             "PC only: turn the Synth's MASTER knob down to silence its speaker; "
             "the computer keeps full level." if fixed else
             "The Synth's MASTER knob sets both its speaker and the computer's level."
         )
 
-    # Takes -------------------------------------------------------------------
+    # Recording ---------------------------------------------------------------
+
+    def _record_shortcut(self) -> None:
+        if self.record_btn.isEnabled():
+            self.record_btn.click()
 
     def _record_clicked(self) -> None:
         if self.take is None:
-            assert self.synth is not None
+            if self.synth is None:
+                self.record_btn.setChecked(False)
+                return
+            self.player.stop()
             self.take = Take(takes_folder(), self.synth.rate, self.synth.channels)
+            self.trail = PeakTrail(self.synth.channels, self.synth.rate // TRAIL_COLUMNS_PER_SECOND)
+            self.lane.show_recording(self.trail.columns)
+            self.take_name.setText(self.take.path.name)
+            self.take_length.setText("recording…")
         else:
             self._finish_take(cut_short=False)
         self._refresh()
 
     def _finish_take(self, cut_short: bool) -> None:
         assert self.take is not None
-        seconds = self.take.seconds
         path = self.take.close()
-        self.take = None
-        note = " — cut short: the Synth was unplugged" if cut_short else ""
-        self.last_take.setText(f"Last Take: {path.name} ({_clock(seconds)}){note}")
+        self.take = self.trail = None
+        if cut_short:
+            self.note.setText(f"{path.name} was cut short: the Synth was unplugged. What was recorded is saved.")
+        self._load_take(path)
+
+    # The last Take: drawing and playback --------------------------------------
+
+    def _load_newest_take(self) -> None:
+        folder = takes_folder()
+        takes = sorted(folder.glob("*.wav"), key=lambda p: p.stat().st_mtime) if folder.is_dir() else []
+        if takes:
+            self._load_take(takes[-1])
+
+    def _load_take(self, path: Path) -> None:
+        self.last_take = path
+        self.player.stop()
+        self.player.setSource(QUrl.fromLocalFile(str(path)))
+        self.take_name.setText(path.name)
+        self.take_length.setText("")
+        self.lane.show_take([], path.name)
+        self.lane.set_empty_text("Drawing waveform…")
+
+        def work() -> None:
+            try:
+                columns, seconds = wav_columns(path)
+            except (OSError, ValueError, EOFError):
+                columns, seconds = [], 0.0
+            self.take_drawn.emit(path, columns, seconds)
+
+        threading.Thread(target=work, daemon=True).start()
+        self._refresh()
+
+    def _take_drawn(self, path: Path, columns: list[float], seconds: float) -> None:
+        if path != self.last_take or self.take is not None:
+            return
+        self._take_seconds = seconds
+        self.take_length.setText(f"{_clock(seconds)} · last Take")
+        self.lane.set_empty_text("Empty Take")
+        self.lane.show_take(columns, path.name)
+
+    def _play_pause(self) -> None:
+        if self.take is not None or self.last_take is None:
+            return
+        if self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
+            self.player.pause()
+        else:
+            self.player.play()
+
+    def _stop_clicked(self) -> None:
+        if self.take is not None:
+            self.record_btn.setChecked(False)
+            self._finish_take(cut_short=False)
+            self._refresh()
+        else:
+            self.player.stop()
+            self.player.setPosition(0)
+
+    def _to_start(self) -> None:
+        if self.take is None:
+            self.player.setPosition(0)
+
+    def _seek(self, fraction: float) -> None:
+        duration = self.player.duration()
+        if duration > 0:
+            self.player.setPosition(int(duration * fraction))
+
+    def _position_changed(self, ms: int) -> None:
+        duration = self.player.duration()
+        if duration > 0 and self.take is None:
+            self.lane.set_position(ms / duration)
 
     def _open_folder(self) -> None:
         folder = takes_folder()
@@ -240,32 +382,40 @@ class Window(QMainWindow):
     # Display -----------------------------------------------------------------
 
     def _refresh(self) -> None:
-        if self.synth is None:
-            self.status.setText("Synth not connected")
-            self.pc_only_btn.setEnabled(False)
-            self.pc_only_note.setText("")
+        connected = self.synth is not None
+        if connected:
+            self.status.setText(f"● FM-1 connected · {self.synth.rate / 1000:g} kHz")
+            self.status.setStyleSheet("color: #5fb3a8;")
         else:
-            self.status.setText(f"Synth connected · {self.synth.rate / 1000:g} kHz")
+            self.status.setText("○ Synth not connected")
+            self.status.setStyleSheet("color: #8a93a3;")
+            self.pc_only_btn.setEnabled(False)
         recording = self.take is not None
-        self.record_btn.setEnabled(self.synth is not None)
-        self.record_btn.setText("■ Stop" if recording else "● Record")
-        if not recording:
-            self.clock.setText("")
+        playing = self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
+        self.record_btn.setEnabled(connected)
+        self.record_btn.setChecked(recording)
+        has_take = self.last_take is not None and not recording
+        self.play_btn.setEnabled(has_take)
+        self.start_btn.setEnabled(has_take)
+        self.play_btn.setText("❚❚" if playing else "▶")
 
-    def _update_meter(self) -> None:
-        target = max(self._peak, METER_FLOOR_DB)
-        self._peak = -math.inf
-        self._shown = target if target > self._shown else max(self._shown - METER_DECAY_DB, target)
-        self.meter.setValue(int(self._shown * 10))
-        self.meter_label.setText("–∞ dB" if self._shown <= METER_FLOOR_DB else f"{self._shown:.0f} dB")
+    def _tick(self) -> None:
+        levels, self._levels = self._levels, [0.0, 0.0]
+        self.meter.push(levels)
+        self.meter_db.setText(db_text(max(levels)))
         if self.take is not None:
-            self.clock.setText(f"● {_clock(self.take.seconds)}")
+            self.time.show_time(self.take.seconds, recording=True)
+            self.lane.update()
+        else:
+            self.time.show_time(self.player.position() / 1000, recording=False)
 
     # Shutdown ----------------------------------------------------------------
 
     def closeEvent(self, event: QCloseEvent) -> None:
-        if self.take is not None:
-            self._finish_take(cut_short=False)
+        if self.take is not None:  # closing stops and saves the Take
+            self.take.close()
+            self.take = None
+        self.player.stop()
         proc_capture, self.capture = self.capture, None
         self._stop(proc_capture)
         self._stop(self.loopback)
@@ -292,6 +442,7 @@ def main() -> int:
     app = QApplication(sys.argv)
     app.setApplicationName("FM1 Desk")
     app.setDesktopFileName("fm1-desk")
+    app.setStyleSheet(STYLE)
     window = Window()
     signal.signal(signal.SIGINT, lambda *_: window.close())
     window.show()
