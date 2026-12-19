@@ -1,7 +1,9 @@
 """Which firmware the Synth runs, from its INFO reply.
 
-Felucca answers INFO with its version string first, for example "FELUCCA v1.8.5" (early betas:
-"FELUCCA SLOOP 2.8.5").
+Felucca answers the editor protocol's INFO request (`F0 7D 46 4C 01 F7`) with its version
+string first, for example "FELUCCA v1.8.5". SLOOP, a separate firmware built on Felucca
+(github.com/isod89/sloop-fm1), keeps the same USB name and protocol but answers
+"FELUCCA SLOOP 2.8.5" (its release builds: "FELUCCA 2.8.5 BETA").
 """
 
 from __future__ import annotations
