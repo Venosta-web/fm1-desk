@@ -75,3 +75,19 @@ def test_list_takes_newest_first_with_lengths(tmp_path):
     assert takes[1].seconds == 1.0
     assert list_takes(tmp_path, skip=new_path)[0].path == old_path
     assert list_takes(tmp_path / "missing") == []
+
+
+def test_rename_take(tmp_path):
+    import pytest
+    from fm1desk.takes import RenameError, rename_take
+    first = Take(tmp_path, 48000, 2, datetime(2026, 12, 19, 10, 0, 0)).close()
+    other = Take(tmp_path, 48000, 2, datetime(2026, 12, 19, 11, 0, 0)).close()
+    renamed = rename_take(first, "  bass line.wav ")
+    assert renamed == tmp_path / "bass line.wav" and renamed.exists() and not first.exists()
+    assert rename_take(renamed, "bass line") == renamed
+    for bad in ("", "a/b", ".."):
+        with pytest.raises(RenameError):
+            rename_take(renamed, bad)
+    with pytest.raises(RenameError):
+        rename_take(renamed, other.stem)
+    assert renamed.exists() and other.exists()

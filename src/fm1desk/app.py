@@ -14,18 +14,18 @@ from pathlib import Path
 
 from datetime import datetime
 
-from PyQt6.QtCore import QFileSystemWatcher, QProcess, QSettings, Qt, QTimer, QUrl, pyqtSignal
+from PyQt6.QtCore import QFile, QFileSystemWatcher, QProcess, QSettings, Qt, QTimer, QUrl, pyqtSignal
 from PyQt6.QtGui import QCloseEvent, QDesktopServices, QKeySequence, QShortcut
 from PyQt6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PyQt6.QtWidgets import (
-    QApplication, QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMainWindow,
-    QPushButton, QVBoxLayout, QWidget,
+    QApplication, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget,
+    QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPushButton, QVBoxLayout, QWidget,
 )
 
 from . import settings as synth_settings
 from .firmware import read_firmware
 from .synth import SynthSource, detect_synth
-from .takes import Take, list_takes, takes_folder
+from .takes import RenameError, Take, list_takes, rename_take, takes_folder
 from .waveform import PeakTrail, channel_peaks, wav_columns
 from .widgets import STYLE, StereoMeter, TimeDisplay, WaveformView, db_text
 
@@ -150,6 +150,11 @@ class Window(QMainWindow):
         self.take_list.setMaximumWidth(300)
         self.take_list.itemClicked.connect(lambda item: self._pick_take(item, play=False))
         self.take_list.itemActivated.connect(lambda item: self._pick_take(item, play=True))
+        self.take_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.take_list.customContextMenuRequested.connect(self._take_menu)
+        for key, slot in ((Qt.Key.Key_F2, self._rename_current), (Qt.Key.Key_Delete, self._delete_current)):
+            QShortcut(QKeySequence(key), self.take_list, activated=slot,
+                      context=Qt.ShortcutContext.WidgetShortcut)
         browser = QVBoxLayout()
         browser.setSpacing(4)
         browser.addWidget(takes_title)
@@ -397,6 +402,70 @@ class Window(QMainWindow):
         if play:
             self.player.setPosition(0)
             self.player.play()
+
+    def _take_menu(self, pos) -> None:
+        item = self.take_list.itemAt(pos)
+        path = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
+        if not path:
+            return
+        menu = QMenu(self)
+        menu.addAction("Play", lambda: self._pick_take(item, play=True))
+        menu.addAction("Rename…  (F2)", lambda: self._rename(Path(path)))
+        menu.addAction("Delete…  (Del)", lambda: self._delete(Path(path)))
+        menu.addSeparator()
+        menu.addAction("Show in folder", self._open_folder)
+        menu.exec(self.take_list.viewport().mapToGlobal(pos))
+
+    def _current_path(self) -> Path | None:
+        item = self.take_list.currentItem()
+        path = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
+        return Path(path) if path else None
+
+    def _rename_current(self) -> None:
+        if (path := self._current_path()) is not None:
+            self._rename(path)
+
+    def _delete_current(self) -> None:
+        if (path := self._current_path()) is not None:
+            self._delete(path)
+
+    def _rename(self, path: Path) -> None:
+        name, ok = QInputDialog.getText(self, "Rename Take", "New name:", QLineEdit.EchoMode.Normal, path.stem)
+        if not ok or name.strip() in ("", path.stem):
+            return
+        loaded = path == self.last_take
+        if loaded:
+            self.player.stop()
+            self.player.setSource(QUrl())  # let go of the file
+        try:
+            new = rename_take(path, name)
+        except (RenameError, OSError) as e:
+            QMessageBox.warning(self, "Rename Take", f"Could not rename {path.name}: {e}")
+            new = path
+        if loaded:
+            self._load_take(new)
+        self._fill_take_list()
+
+    def _delete(self, path: Path) -> None:
+        answer = QMessageBox.question(
+            self, "Delete Take",
+            f"Move {path.name} to the trash?\n\nYou can restore it from the trash.",
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        if path == self.last_take:
+            self.player.stop()
+            self.player.setSource(QUrl())
+            self.last_take = None
+            self.lane.set_empty_text("No Take selected")
+            self.lane.show_take([], "")
+            self.take_name.setText("No Take selected")
+            self.take_length.setText("")
+        result = QFile.moveToTrash(str(path))  # PyQt6 returns (ok, path in trash)
+        if not (result[0] if isinstance(result, tuple) else result):
+            QMessageBox.warning(self, "Delete Take", f"Could not move {path.name} to the trash.")
+        self._fill_take_list()
+        self._refresh()
 
     def _load_take(self, path: Path) -> None:
         self.last_take = path

@@ -106,3 +106,23 @@ def list_takes(folder: Path, skip: Path | None = None) -> list[TakeFile]:
         except (OSError, EOFError, wave.Error):
             continue  # not a readable WAV
     return sorted(found, key=lambda t: t.modified, reverse=True)
+
+
+class RenameError(Exception):
+    pass
+
+
+def rename_take(path: Path, new_name: str) -> Path:
+    """Rename a Take in its folder; `new_name` may leave out `.wav`. Never overwrites."""
+    name = new_name.strip()
+    if name.lower().endswith(".wav"):
+        name = name[:-4].rstrip()
+    if not name or name in (".", "..") or "/" in name or "\0" in name:
+        raise RenameError("Use a name without slashes.")
+    target = path.with_name(f"{name}.wav")
+    if target == path:
+        return path
+    if target.exists():
+        raise RenameError(f"A Take named {target.name} already exists.")
+    path.rename(target)
+    return target

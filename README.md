@@ -63,6 +63,8 @@ Then start **FM1 Desk** from the menu, or run `fm1-desk`.
 - If the synth is unplugged during a Take, everything recorded so far is saved and the app marks
   the Take as cut short.
 - Closing the window stops and saves a running Take.
+- In the Takes list: click loads a Take, double-click plays it, right-click (or F2 / Delete) renames it
+  or moves it to the trash.
 - Passthrough plays through the system's default output. Change that in your desktop's sound
   settings or `pavucontrol`.
 
