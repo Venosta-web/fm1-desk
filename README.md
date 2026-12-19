@@ -5,7 +5,10 @@ A small Linux app for an **M-VAVE FM-1** pocket synth running the
 computer over USB. FM1 Desk lets you:
 
 - **Passthrough**: hear the synth through your computer's speakers with low delay (10 ms)
-- **Record Takes**: save WAV files at the synth's own sample rate in `~/Music/FM1/`
+- **Record Takes**: save WAV files at the synth's own sample rate in `~/Music/FM1/`, with what
+  the synth played over MIDI beside them as a `.mid`
+- **Keep**: the app always holds the last 15 minutes of the synth's audio and MIDI (the
+  **Rewind**), even when Record is off. Press **Keep** (or **K**) to save them as a Take
 - **PC only**: hear the synth on the computer while its own speaker stays quiet
 - **Watch the level**: a meter shows the synth's signal whenever it is plugged in
 - **Panel**: see and change the synth's sound and mixer from the desk, and follow what you turn on
@@ -51,15 +54,26 @@ from the knob (or a plug in the headphone jack). The setting is stored on the sy
 changed under **Menu → AUDIO → USB LEVEL** or in the
 [Felucca web editor](https://hugelton.github.io/Felucca/webapp/editor/).
 
-PC only needs Felucca 1.0.4 or newer.
+PC only needs Felucca 1.0.4 or newer. The app reaches the synth's MIDI through the ALSA sequencer,
+which other programs can share, so the Felucca web editor should keep working while the app runs (not
+tried yet).
 
-FM1 Desk talks to the synth through the ALSA sequencer, which shares the MIDI port: the Felucca web
-editor and installer keep working while the app runs.
+## Keep: the last minutes, without pressing Record
+
+While the app is open and the synth plugged in, it keeps the last 15 minutes of the synth's audio
+and MIDI on disk, in `~/.cache/fm1-desk/rewind/`. This is the **Rewind**. Press **Keep** (or **K**)
+to save all of it as a new Take; the button shows how much it holds. The Rewind counts clock
+time: silence, unplugging and the app being closed use up the 15 minutes too, and gaps come out as
+silence in the kept Take. What the Rewind holds survives closing the app.
+
+The **▾** beside Keep turns the Rewind off (which deletes what it held) and sets how much it keeps:
+5, 15, 30 or 60 minutes. Fifteen minutes of 48 kHz stereo takes about 170 MB.
 
 ## Requirements
 
 - Linux with PipeWire, including `pw-record`, `pw-loopback` and `pactl` (`pipewire-pulse`)
-- The ALSA sequencer (the `snd-seq` kernel module, loaded on every common desktop) for the Panel and PC only
+- ALSA MIDI (the sequencer) for the Panel, PC only and the synth's MIDI; `python-rtmidi` is installed
+  with the app
 - Python 3.10 or newer
 - The FM-1 running Felucca, or its fork Hortator, connected by USB
 
@@ -90,6 +104,9 @@ Then start **FM1 Desk** from the menu, or run `fm1-desk`.
 - If the synth is unplugged during a Take, everything recorded so far is saved and the app marks
   the Take as cut short.
 - Closing the window stops and saves a running Take.
+- A Take's MIDI file has the same name as its WAV and holds the notes and knob moves the synth
+  sent; its tempo comes from the synth's MIDI clock when it sends one. Takes with MIDI are marked
+  MIDI in the list; rename and delete move both files.
 - In the Takes list: click loads a Take, double-click plays it, right-click (or F2 / Delete) renames it
   or moves it to the trash.
 - Passthrough plays through the system's default output. Change that in your desktop's sound
@@ -102,8 +119,8 @@ uv run --extra test pytest
 uv run fm1-desk
 ```
 
-`CONTEXT.md` defines the words the project uses: Synth, Synth audio, Passthrough, Take, Panel and so on.
-`docs/adr/` records the decisions that shape the app.
+`CONTEXT.md` defines the words the project uses: Synth, Synth audio, Passthrough, Take, Rewind,
+Panel and so on. `docs/adr/` records decisions that are hard to undo.
 
 ## License
 

@@ -1,6 +1,6 @@
 """The Panel: the Synth's sound and mixer, shown and changed from the desk.
 
-It draws its own view of the Synth's values (docs/adr/0001). Names, units and value lists are the
+It draws its own view of the Synth's values (docs/adr/0002). Names, units and value lists are the
 Synth's own (DESC), so the Panel speaks its words. A control under the user's hand ignores values
 coming from the Synth; when it is let go, it shows the Synth's latest value.
 """

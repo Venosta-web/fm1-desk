@@ -1,6 +1,6 @@
 """What the Panel knows about the Synth, and the changes it asks the Synth for.
 
-The Panel redraws the Synth's values rather than its screen (docs/adr/0001): it reads them over the
+The Panel redraws the Synth's values rather than its screen (docs/adr/0002): it reads them over the
 link, follows the Synth's pushes while watching, and writes a change the way a knob on the Synth
 would. Nothing here saves to the Synth's storage. No Qt: `notify(event, payload)` is called from
 the link's threads, and the window turns it into a signal.

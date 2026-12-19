@@ -1,9 +1,10 @@
 """The app's one connection to the Synth's MIDI port, through the ALSA sequencer.
 
-The sequencer lets several programs use the port at once, so the Felucca web editor keeps working
-while FM1 Desk runs (docs/adr/0002). The Synth takes one request at a time: every request goes
-through one worker thread, which waits for its reply before sending the next. While watching, the
-worker pings the Synth whenever it has been idle for a second, or the Synth stops its pushes.
+It listens all the time (the Synth MIDI for Takes and the Rewind, with MIDI clock) and carries the
+editor protocol's requests (the Panel, PC only, the firmware). The sequencer shares the port with
+other programs (docs/adr/0001). The Synth takes one request at a time: every request goes through
+one worker thread, which waits for its reply before sending the next. While watching, the worker
+pings the Synth whenever it has been idle for a second, or the Synth stops its pushes.
 """
 
 from __future__ import annotations
@@ -19,6 +20,15 @@ from .synth import SYNTH_NAMES
 
 REPLY_TIMEOUT = 0.6
 PING_EVERY = 1.0
+CLOCK = 0xF8
+
+
+def keeps(message: bytes) -> bool:
+    """Whether a message from the Synth is Synth MIDI a Take keeps, or MIDI clock (for the tempo).
+
+    SysEx is the editor protocol's, not playing; other system messages are timing filler.
+    """
+    return bool(message) and (0x80 <= message[0] <= 0xEF or message[0] == CLOCK)
 
 
 class LinkError(Exception):
@@ -51,7 +61,7 @@ class _AlsaPort:
         if index_in is None or index_out is None:
             self.close()
             raise LinkError("the Synth's MIDI port was not found")
-        self._in.ignore_types(sysex=False, timing=True, active_sense=True)
+        self._in.ignore_types(sysex=False, timing=False, active_sense=True)
         self._in.set_callback(lambda event, _data: receive(bytes(event[0])))
         self._in.open_port(index_in, "FM1 Desk in")
         self._out.open_port(index_out, "FM1 Desk out")
@@ -97,6 +107,8 @@ class SynthLink:
         self.watching = False
         self._port: Port | None = None
         self._replies: queue.Queue[tuple[int, bytes]] = queue.Queue()
+        self._midi: queue.SimpleQueue[tuple[float, bytes]] = queue.SimpleQueue()
+        self._sysex = b""  # a SysEx message that arrived in pieces
         self._jobs: deque[list] = deque()  # [key, job]
         self._wake = threading.Condition()
         self._running = False
@@ -166,7 +178,27 @@ class SynthLink:
 
     # Inside --------------------------------------------------------------------------
 
-    def _received(self, message: bytes) -> None:
+    def drain(self) -> list[tuple[float, bytes]]:
+        """Synth MIDI and clock received since the last call: (time.time(), message)."""
+        out = []
+        while True:
+            try:
+                out.append(self._midi.get_nowait())
+            except queue.Empty:
+                return out
+
+    def _received(self, data: bytes) -> None:
+        # The port's own thread: stamp Synth MIDI now, collect SysEx until its end.
+        if data[:1] == b"\xF0" or (self._sysex and data and data[0] < 0x80):
+            self._sysex = data if data[:1] == b"\xF0" else self._sysex + data
+            if self._sysex[-1:] != b"\xF7":
+                return
+            message, self._sysex = self._sysex, b""
+            self._protocol(message)
+        elif keeps(data):
+            self._midi.put((time.time(), data))
+
+    def _protocol(self, message: bytes) -> None:
         parts = p.split(message)
         if parts is None:
             return
