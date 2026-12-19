@@ -8,7 +8,9 @@ MENU_SET (73) to change it. Settings are named by id; USB LEVEL is id 10 (0 MAST
 from __future__ import annotations
 
 import re
+import select
 import subprocess
+import time
 
 from .synth import SYNTH_NAMES
 
@@ -91,18 +93,36 @@ def find_port() -> str | None:
 
 def exchange(port: str, request: bytes, cmd: int, wait: float = 1.0) -> bytes:
     """Send one SysEx request and return the reply's arguments."""
+    # amidi's -t ends only after the port has been quiet that long, which never happens while the
+    # Synth's sequencer plays and sends notes. So read until the reply arrives, then stop amidi.
+    # stdbuf: amidi buffers a pipe until it exits; line buffering hands each message over at once.
     hexed = " ".join(f"{b:02X}" for b in request)
     try:
-        done = subprocess.run(
-            ["amidi", "-p", port, "-S", hexed, "-d", "-t", str(wait)],
-            capture_output=True, text=True, timeout=wait + 3,
+        proc = subprocess.Popen(
+            ["stdbuf", "-oL", "amidi", "-p", port, "-S", hexed, "-d", "-t", str(wait)],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )
-    except (OSError, subprocess.SubprocessError) as e:
+    except OSError as e:
         raise SettingsError(f"could not reach the Synth's MIDI port: {e}") from e
-    if "busy" in done.stderr.lower():
+    deadline = time.monotonic() + wait + 2
+    received = bytearray()
+    reply = None
+    try:
+        while reply is None and time.monotonic() < deadline:
+            ready, _, _ = select.select([proc.stdout], [], [], max(0.0, deadline - time.monotonic()))
+            if not ready:
+                break
+            line = proc.stdout.readline()
+            if not line:
+                break
+            received += bytes(int(tok, 16) for tok in line.split() if re.fullmatch(r"[0-9A-Fa-f]{2}", tok))
+            reply = find_reply(bytes(received), cmd)
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+        _, err = proc.communicate(timeout=2)
+    if reply is None and "busy" in err.lower():
         raise SettingsError("the Synth's MIDI port is in use by another program (close the web editor)")
-    received = bytes(int(tok, 16) for tok in done.stdout.split() if re.fullmatch(r"[0-9A-Fa-f]{2}", tok))
-    reply = find_reply(received, cmd)
     if reply is None:
         raise SettingsError("the Synth did not answer (Felucca 1.0.4 or newer needed)")
     return reply

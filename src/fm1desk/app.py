@@ -20,6 +20,7 @@ from PyQt6.QtWidgets import (
 )
 
 from . import settings as synth_settings
+from .firmware import read_firmware
 from .synth import SynthSource, detect_synth
 from .takes import Take, takes_folder
 from .waveform import PeakTrail, channel_peaks, wav_columns
@@ -34,6 +35,8 @@ TRAIL_COLUMNS_PER_SECOND = 20
 class Window(QMainWindow):
     # (value or None, error text) from the MIDI worker thread
     usb_level_known = pyqtSignal(object, str)
+    # (label or None, error text) from the MIDI worker thread
+    firmware_known = pyqtSignal(object, str)
     # (path, columns, seconds) from the waveform worker thread
     take_drawn = pyqtSignal(object, object, float)
 
@@ -55,6 +58,9 @@ class Window(QMainWindow):
         title.setStyleSheet("font-weight: 700; letter-spacing: 2px; color: #e6e9ef;")
         self.status = QLabel()
         self.status.setObjectName("status")
+        self.firmware = QLabel("")
+        self.firmware.setObjectName("dim")
+        self.firmware_known.connect(self._firmware_known)
         self.passthrough_btn = QPushButton("MON  Passthrough")
         self.passthrough_btn.setCheckable(True)
         self.passthrough_btn.setChecked(self.settings.value("passthrough", True, bool))
@@ -74,6 +80,8 @@ class Window(QMainWindow):
         header.addWidget(title)
         header.addSpacing(12)
         header.addWidget(self.status)
+        header.addSpacing(8)
+        header.addWidget(self.firmware)
         header.addStretch(1)
         header.addWidget(self.passthrough_btn)
         header.addWidget(self.pc_only_btn)
@@ -251,10 +259,16 @@ class Window(QMainWindow):
         self.pc_only_btn.setEnabled(False)
 
         def work() -> None:
+            # One amidi call at a time: the Synth's MIDI port opens to one program only.
             try:
                 port = synth_settings.find_port()
                 if port is None:
                     raise synth_settings.SettingsError("the Synth's MIDI port was not found")
+                if write is None:  # on connect: which firmware, then USB LEVEL
+                    try:
+                        self.firmware_known.emit(read_firmware(port).label, "")
+                    except synth_settings.SettingsError as e:
+                        self.firmware_known.emit(None, str(e))
                 value = (synth_settings.read_usb_level(port) if write is None
                          else synth_settings.write_usb_level(port, write))
                 self.usb_level_known.emit(value, "")
@@ -262,6 +276,12 @@ class Window(QMainWindow):
                 self.usb_level_known.emit(None, str(e))
 
         threading.Thread(target=work, daemon=True).start()
+
+    def _firmware_known(self, label: str | None, error: str) -> None:
+        if self.synth is None:
+            return
+        self.firmware.setText(label or "Firmware unknown")
+        self.firmware.setToolTip("Firmware on the Synth" if label else error)
 
     def _usb_level_known(self, value: int | None, error: str) -> None:
         self._midi_busy = False
@@ -390,6 +410,8 @@ class Window(QMainWindow):
             self.status.setText("○ Synth not connected")
             self.status.setStyleSheet("color: #8a93a3;")
             self.pc_only_btn.setEnabled(False)
+            self.firmware.setText("")
+            self.firmware.setToolTip("")
         recording = self.take is not None
         playing = self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
         self.record_btn.setEnabled(connected)
