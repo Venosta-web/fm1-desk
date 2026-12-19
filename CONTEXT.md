@@ -42,10 +42,21 @@ _Avoid_: mute mode, USB-only
 **Synth speaker**:
 The Synth's built-in loudspeaker. Only the MASTER knob or a plug in the headphone jack silences it; the app cannot.
 
+**Track**:
+One of the Synth's four sound parts, each with its own engine, preset, sound settings and steps.
+
+**Selected track**:
+The Track the Synth's keys play and its screen edits. There is one Selected track: choosing a Track on the Panel selects it on the Synth too, and the other way round.
+
+**Panel**:
+The part of FM1 Desk that shows the Synth's current sound and mixer values and changes them, like turning the Synth's own knobs. It follows changes made on the Synth as they happen, but it draws its own view: it is not a copy of the Synth's screen and does not know which page the Synth shows. A change made on the Panel is not saved on the Synth until the user saves there.
+_Avoid_: screen, display, mirror, remote
+
 ## Relationships
 
 - **Passthrough** and **Takes** both read the **Synth audio** and run independently of each other.
 - A **Take** is saved in the **Takes folder**.
+- The **Panel** and the Synth's own controls change the same values; each sees the other's changes.
 - A **Take**'s audio and **Synth MIDI** are renamed and trashed together.
 - **Keep** turns the **Rewind** into a **Take**; the **Rewind** goes on capturing.
 - **Rewind** runs independently of Record: a **Take** being recorded also shows up in the **Rewind**.
@@ -57,4 +68,5 @@ The Synth's built-in loudspeaker. Only the MASTER knob or a plug in the headphon
 
 ## Flagged ambiguities
 
+- "Mimic what's on the display" meant showing the Synth's values, not its pixels: the firmware cannot send its screen. This is resolved by the **Panel**.
 - "Turn the synth volume down" meant silencing the **Synth speaker** while keeping the **Synth audio**. This is resolved by **PC only**: the app sets the **USB level** to FIXED, and the user turns the knob down.

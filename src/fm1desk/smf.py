@@ -6,7 +6,7 @@ import statistics
 import struct
 from pathlib import Path
 
-from .midi import CLOCK
+from .link import CLOCK
 
 TICKS_PER_BEAT = 480
 DEFAULT_BPM = 120.0

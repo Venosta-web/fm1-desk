@@ -11,11 +11,36 @@ computer over USB. FM1 Desk lets you:
   **Rewind**), even when Record is off. Press **Keep** (or **K**) to save them as a Take
 - **PC only**: hear the synth on the computer while its own speaker stays quiet
 - **Watch the level**: a meter shows the synth's signal whenever it is plugged in
+- **Panel**: see and change the synth's sound and mixer from the desk, and follow what you turn on
+  the synth as you turn it
 
 It finds the synth by itself: plug it in and Passthrough starts. The app remembers whether you
 left Passthrough on or off.
 
 Not affiliated with M-VAVE or Hügelton Instruments.
+
+## The Panel
+
+The Panel shows the selected Track's sound and the mixer of all four Tracks, and changes them as
+turning a knob on the synth would:
+
+- **T1–T4** select a Track, on the synth too. Each Track has its own LEVEL, PAN and **M**ute.
+- The engine and preset pickers load a sound onto the selected Track, the same as on the synth:
+  factory presets first, then your user presets for that engine. **◀ ▶** step through them.
+- **TEMPO** sets the synth's tempo.
+- The tabs hold the sound's controls: the engine's own page, ENV, LFO, VOICE, FX and MOD. Names,
+  units and value lists come from the synth, so they read as they do on its screen.
+
+On a knob, drag up or down (hold Shift for fine steps), scroll, or double-click to type a value.
+Whatever you change on the synth shows up on the Panel straight away. While you hold a Panel control,
+it ignores the synth until you let go.
+
+The Panel draws the synth's values, not its screen: the firmware cannot send its display, so the Panel
+does not follow which page the synth shows. Changes made on the Panel are not saved on the synth until
+you save there (SAVE), as with its own knobs. **Panel** in the header shows or hides it, and the app
+remembers which.
+
+The Panel needs Felucca 1.0.4 or newer. Hortator may work but has not been tried.
 
 ## Hear it on the computer only
 
@@ -30,8 +55,8 @@ changed under **Menu → AUDIO → USB LEVEL** or in the
 [Felucca web editor](https://hugelton.github.io/Felucca/webapp/editor/).
 
 PC only needs Felucca 1.0.4 or newer. The app reaches the synth's MIDI through the ALSA sequencer,
-which other programs can share. Whether the web editor can be open at the same time has not been
-tried yet.
+which other programs can share, so the Felucca web editor should keep working while the app runs (not
+tried yet).
 
 ## Keep: the last minutes, without pressing Record
 
@@ -47,8 +72,8 @@ The **▾** beside Keep turns the Rewind off (which deletes what it held) and se
 ## Requirements
 
 - Linux with PipeWire, including `pw-record`, `pw-loopback` and `pactl` (`pipewire-pulse`)
-- ALSA MIDI (the sequencer) for PC only and the synth's MIDI; `python-rtmidi` is installed with
-  the app
+- ALSA MIDI (the sequencer) for the Panel, PC only and the synth's MIDI; `python-rtmidi` is installed
+  with the app
 - Python 3.10 or newer
 - The FM-1 running Felucca, or its fork Hortator, connected by USB
 
@@ -94,8 +119,8 @@ uv run --extra test pytest
 uv run fm1-desk
 ```
 
-`CONTEXT.md` defines the words the project uses: Synth, Synth audio, Passthrough, Take, Rewind and
-so on. `docs/adr/` records decisions that are hard to undo.
+`CONTEXT.md` defines the words the project uses: Synth, Synth audio, Passthrough, Take, Rewind,
+Panel and so on. `docs/adr/` records decisions that are hard to undo.
 
 ## License
 
