@@ -1,179 +1,276 @@
 # FM1 Desk
 
-A small Linux app for an **M-VAVE FM-1** pocket synth running the
-[Felucca](https://github.com/hugelton/Felucca) firmware. Felucca sends the synth's sound to the
-computer over USB. FM1 Desk lets you:
+Record your **M-VAVE FM-1** over USB on Linux. Hear the Synth through your computer, edit its
+sounds, and save performances as WAV and MIDI. If you play something worth keeping before you
+press Record, **Keep** can recover it from the last 15 minutes.
 
-- **Passthrough**: hear the synth through your computer's speakers with low delay (10 ms)
-- **Record Takes**: save WAV files at the synth's own sample rate in `~/Music/FM1/`, with what
-  the synth played over MIDI beside them as a `.mid`
-- Drag Takes into other apps or **Export MP3** to share a smaller audio file
-- Mark a section on the waveform and save it as a new Take or an MP3
-- **Keep**: the app always holds the last 15 minutes of the synth's audio and MIDI (the
-  **Rewind**), even when Record is off. Press **Keep** (or **K**) to save them as a Take
-- **PC only**: hear the synth on the computer while its own speaker stays quiet
-- **Watch the level**: a meter shows the synth's signal whenever it is plugged in
-- **Panel**: see and change the synth's sound and mixer from the desk, and follow what you turn on
-  the synth as you turn it
+[Install](#install) · [Record](#record-a-take) · [Rewind](#recover-a-performance-with-keep) ·
+[Loop two bars](#loop-two-bars) · [Share](#share-a-take-or-section) · [Panel](#edit-the-synth-with-the-panel) ·
+[Shortcuts](#keyboard-shortcuts) · [Troubleshooting](#troubleshooting)
 
-It finds the synth by itself: plug it in and Passthrough starts. The app remembers whether you
-left Passthrough on or off.
+![FM1 Desk showing the four Track mixer, Analog controls, saved Takes and a highlighted two-bar loop in Night Drive](docs/media/fm1-desk.png)
 
-Not affiliated with M-VAVE or Hügelton Instruments.
-
-## The Panel
-
-The Panel shows the selected Track's sound and the mixer of all four Tracks, and changes them as
-turning a knob on the synth would:
-
-- **T1–T4** select a Track, on the synth too. Each Track has its own LEVEL, PAN and **M**ute.
-- The engine and preset pickers load a sound onto the selected Track, the same as on the synth:
-  factory presets first, then your user presets for that engine. **◀ ▶** step through them.
-- **TEMPO** sets the synth's tempo.
-- The tabs hold the sound's controls: the engine's own page, ENV, LFO, VOICE, FX and MOD. Names,
-  units and value lists come from the synth, so they read as they do on its screen.
-
-On a knob, drag up or down (hold Shift for fine steps), scroll, or double-click to type a value.
-Whatever you change on the synth shows up on the Panel straight away. While you hold a Panel control,
-it ignores the synth until you let go.
-
-The Panel draws the synth's values, not its screen: the firmware cannot send its display, so the Panel
-does not follow which page the synth shows. Changes made on the Panel are not saved on the synth until
-you save there (SAVE), as with its own knobs. **Panel** in the header shows or hides it, and the app
-remembers which.
-
-The Panel needs Felucca 1.0.4 or newer, or [SLOOP](https://github.com/isod89/sloop-fm1). SLOOP shares
-Felucca's editor protocol but numbers some sound parameters its own way, so the Panel lays it out
-separately (its chord, strum and insert settings sit under VOICE and FX; it has no MOD matrix). Hortator
-may work but has not been tried.
-
-## Hear it on the computer only
-
-Press **PC only**. The app sets the synth's **USB LEVEL** to **FIXED** over USB MIDI: the
-computer gets the synth at full level and the **MASTER** knob only sets the synth's own speaker.
-Turn the knob down and the synth plays on the computer only. Press **PC only** again to go back
-(USB LEVEL **MASTER**: the knob sets both).
-
-The app cannot switch off the synth's speaker itself: the firmware takes the speaker's level only
-from the knob (or a plug in the headphone jack). The setting is stored on the synth and can also be
-changed under **Menu → AUDIO → USB LEVEL** or in the
-[Felucca web editor](https://hugelton.github.io/Felucca/webapp/editor/).
-
-PC only needs Felucca 1.0.4 or newer. **SLOOP** has the same setting, **Menu → USB AUDIO → FULL**,
-but no command the app can send to change it, so on SLOOP set it on the synth: the **PC only**
-button stays off and the app says so. The app reaches the synth's MIDI through the ALSA sequencer,
-which other programs can share, so the Felucca web editor should keep working while the app runs (not
-tried yet).
-
-## Keep: the last minutes, without pressing Record
-
-While the app is open and the synth plugged in, it keeps the last 15 minutes of the synth's audio
-and MIDI on disk, in `~/.cache/fm1-desk/rewind/`. This is the **Rewind**. Press **Keep** (or **K**)
-to save all of it as a new Take; the button shows how much it holds. The Rewind counts clock
-time: silence, unplugging and the app being closed use up the 15 minutes too, and gaps come out as
-silence in the kept Take. What the Rewind holds survives closing the app.
-
-The **▾** beside Keep turns the Rewind off (which deletes what it held) and sets how much it keeps:
-5, 15, 30 or 60 minutes. Fifteen minutes of 48 kHz stereo takes about 170 MB.
-
-## Use Takes in other apps
-
-Drag a saved Take from the **Takes** list into an audio editor, a DAW or a folder to copy its WAV.
-Use **Ctrl-click** to select several Takes or **Shift-click** to select a range, then drag them together.
-
-For just the marked section, drag the highlighted waveform between **In** and **Out** into the
-other app. You can also drag the **Drag WAV** handle below the waveform, even for a very short
-selection. This shares only the marked audio and keeps your markers in place. No new Take is added.
-Click inside the highlight to seek, drag an edge to adjust it or drag on the ruler to mark a new section.
-
-FM1 Desk keeps these WAVs in `~/.cache/fm1-desk/sections/` and removes copies older than seven days
-on the next section drag. If your DAW links to files, use its option to copy the audio into your
-project so it stays available.
-
-To make an MP3, select one Take and click **Export MP3…** above the list, or right-click the Take
-and choose **Export MP3…**. Choose where to save it. The desk keeps recording while it exports.
-**Cancel export** discards the unfinished MP3. The original WAV and any MIDI file stay in place.
-
-## Extract a section of a Take
-
-1. Select a saved Take. Drag across its waveform or ruler to mark the section, then drag either
-   **In** or **Out** marker to fine-tune it. You can also click to seek and press **I** or **O**
-   to put a marker at the playhead.
-2. Press **Home** to return to In and **Space** to preview up to Out. Turn on **Loop** (**L**)
-   before or during playback to repeat the marked section. You can move the markers while
-   listening. **Space** pauses or resumes, and **Stop** returns to In with Loop still enabled.
-   Turn Loop off to finish the current pass.
-3. **Extract Take** saves and opens a new WAV in the Takes folder, with the matching MIDI when
-   present. The name ends in `-section` and gets a number if needed. The original stays intact.
-   The **MP3…** button beside Extract Take exports just the section. **Export MP3…** above the
-   Takes list still exports the whole Take.
-
-FM1 Desk automatically remembers **BPM**, **Snap**, **In**, **Out** and **Loop** for each Take
-on this computer, even after a rename or restart. Selecting a Take restores them without
-starting playback. **Clear** or **Esc** removes the markers and turns off Loop, keeping your
-BPM and Snap settings. New Takes start with Snap and Loop off and no markers.
-
-The upper ruler counts bars and beats in 4/4 from the start of the Take. For example, **3.2**
-means bar 3, beat 2. The lower scale shows elapsed time. Until you edit **BPM**, the ruler uses
-the Take's MIDI tempo or 120 BPM if unavailable. Editing BPM adjusts the grid without changing
-playback speed or the Synth. Enable **Snap** to place markers and the playhead on beats.
-Scroll over the waveform to zoom, use the scrollbar to move along the Take and click **Fit**
-to see it all again.
-
-## Requirements
-
-- Linux with PipeWire, including `pw-record`, `pw-loopback` and `pactl` (`pipewire-pulse`)
-- For MP3 export only, `ffmpeg` with the `libmp3lame` encoder
-- ALSA MIDI (the sequencer) for the Panel, PC only and the synth's MIDI; `python-rtmidi` is installed
-  with the app
-- Python 3.10 or newer
-- The FM-1 running Felucca, or SLOOP or Hortator (both built on it), connected by USB
+*The screenshots and GIFs show the Linux app with a simulated Synth and generated example Takes.
+The Panel shows the current Synth settings. The timeline below it belongs to the selected recording.*
 
 ## Install
 
+FM1 Desk runs on **Linux** with **Python 3.10 or newer**. For live audio, connect an FM-1
+running [Felucca](https://github.com/hugelton/Felucca) or [SLOOP](https://github.com/isod89/sloop-fm1)
+with a USB data cable. You can browse, play, edit and export saved Takes with the Synth unplugged.
+
+| What you want to do | What you need |
+| --- | --- |
+| Hear and record the Synth | PipeWire with `pw-record`, `pw-loopback` and `pactl` working through `pipewire-pulse` |
+| Capture MIDI and use the Panel | The ALSA sequencer. FM1 Desk installs `python-rtmidi` with its other Python dependencies |
+| Use **PC only** from the app | Felucca 1.0.4 or newer. [SLOOP has a manual setting](#listen-through-the-computer) |
+| Export MP3 | FFmpeg with the `libmp3lame` encoder. WAV recording and extraction work without it |
+
+With [uv](https://docs.astral.sh/uv/) and Git installed, run the following in a terminal.
+
 ```sh
 uv tool install git+https://github.com/Venosta-web/fm1-desk
+fm1-desk
 ```
 
-or from a clone:
+<details>
+<summary>Install from a local checkout or add a desktop launcher</summary>
 
-```sh
-uv tool install .   # or: pipx install .
-```
+From the repository root, install the local copy with `uv tool install .` or `pipx install .`.
+If you already installed the app using the Git URL, you can skip that step.
 
-Add it to your app menu:
+To add **FM1 Desk** to your application menu, run the following from the repository root.
+The launcher calls `fm1-desk`, so the executable must be on your desktop session's `PATH`.
 
 ```sh
 install -Dm644 fm1-desk.desktop ~/.local/share/applications/fm1-desk.desktop
 ```
 
-Then start **FM1 Desk** from the menu, or run `fm1-desk`.
+</details>
 
-## Notes
+## Record a Take
 
-- Takes are named by start time, for example `fm1-2026-12-19_19-30-05.wav`, and never overwrite
-  each other.
-- If the synth is unplugged during a Take, everything recorded so far is saved and the app marks
-  the Take as cut short.
-- Closing the window stops and saves a running Take.
-- A Take's MIDI file has the same name as its WAV and holds the notes and knob moves the synth
-  sent; its tempo comes from the synth's MIDI clock when it sends one. Takes with MIDI are marked
-  MIDI in the list; rename and delete move both files.
-- In the Takes list: click loads a Take, double-click plays it, right-click (or F2 / Delete) renames it
-  or moves it to the trash.
-- Passthrough plays through the system's default output. Change that in your desktop's sound
-  settings or `pavucontrol`.
+A **Take** is a saved performance. Its WAV contains the stereo mix from the Synth. If the Synth
+sends notes or controller movements, FM1 Desk saves a matching `.mid` file beside the WAV and
+marks the Take **MIDI** in the list. The Synth's MIDI clock sets the file's tempo when available.
+
+1. Plug in the Synth and launch FM1 Desk. Look for **FM-1 connected** and the sample rate in
+   the header. Play a note and check that the **L** and **R** meters move.
+2. Leave **Passthrough** on to listen through the computer. You can turn it off and still record.
+3. Press **R** or click **●**. The clock and incoming waveform turn red.
+4. Press **R** again or click **■**. The new Take opens in the timeline.
+5. Press **Space** to listen. Select the Take in the list and press **F2** to give it a name.
+
+![A recording in progress with the Panel hidden, a red waveform, a 37-second recording clock and live stereo meters](docs/media/recording.png)
+
+*Click **Panel** to make more room for the waveform. The meters show incoming Synth audio,
+including when a saved Take is playing.*
+
+Click **Takes folder** to open the files. Recordings use 16-bit PCM at the Synth's sample rate.
+Names start with the recording time, such as `fm1-2026-12-20_16-15-45.wav`. If a name is taken,
+FM1 Desk adds a number. Closing the window saves an active recording. If the Synth disconnects,
+the app saves the audio received so far and reports that the Take was cut short.
+
+## Recover a performance with Keep
+
+Press **K** or click **Keep** as soon as you hear a phrase you want to save. The time on the
+button tells you how much history is available. For example, **Keep 1:20** saves the previous
+minute and 20 seconds as a new Take. You can then [mark the phrase](#loop-two-bars).
+
+- **Rewind** is on by default. It collects the Synth's audio and MIDI while the app is open
+  and connected, including during a recording. Each Keep saves the available window, so
+  consecutive Takes can overlap.
+- Use **▾** next to Keep to choose **5, 15, 30 or 60 minutes**. The default is 15 minutes,
+  about 170 MB for 48 kHz stereo.
+- The window follows elapsed time. Silence, disconnections and time with the app closed all
+  count. Recent material can survive a restart, with gaps rendered as silence.
+
+**Turning Rewind off deletes its history.** Shortening the window also discards older material.
+Use Keep first if you want to save it. Previously saved Takes stay in the Takes folder.
+
+## Loop two bars
+
+Click a Take to load it, or double-click to play it. The upper ruler reads **bar.beat** in
+4/4 from the start of the Take. For example, **3.2** means bar 3, beat 2. The lower scale
+shows elapsed time.
+
+In the example below, *Night Drive* starts on a downbeat at **120 BPM**. Each bar lasts two
+seconds. To loop bars 3 and 4, end the selection on the **first beat of bar 5**.
+
+1. Set **BPM** to **120** and enable **Snap** to place markers and seeks on beats.
+2. Drag across the waveform from **3.1** to **5.1**. Check **In 0:04.000**, **Out 0:08.000**
+   and **Length 0:04.000** below the waveform.
+3. Click **Loop** or press **L**. Press **Home** to go to In, then **Space** to play.
+   At Out, playback returns to In and repeats.
+
+![Snap turns on, a selection is dragged from 3.1 to 5.1, and the yellow playhead loops from eight seconds back to four](docs/media/mark-and-loop.gif)
+
+### Refine the section
+
+| To do this | Use this control |
+| --- | --- |
+| Place markers by ear | Click to seek, then press **I** for In or **O** for Out. The other marker defaults to the corresponding end of the Take. |
+| Move a boundary while listening | Drag the In or Out edge. Turn off Snap for positions between beats. |
+| Replace an existing section | Drag across the upper ruler. Dragging inside the highlighted waveform starts a WAV drag. |
+| Zoom in on a transient | Scroll over the waveform or use **+** and **−**. Pan with the scrollbar and click **Fit** to see the whole Take. |
+| Hear one pass | Leave Loop off and press **Space**. Turn Loop off during playback to finish the current pass. |
+| Pause or start again | **Space** pauses or resumes. **Stop** returns to In and keeps Loop enabled. |
+| Return to the whole Take | **Clear** or **Esc** removes the markers and turns off Loop. |
+
+**Each Take remembers its own BPM, Snap, In, Out and Loop** on this computer, including after
+renaming or restarting. Clearing a section keeps BPM and Snap. Until you edit BPM, the ruler uses
+the Take's MIDI tempo or 120 BPM if unavailable. Changing the grid leaves playback speed and the
+marker times unchanged.
+
+## Share a Take or section
+
+The **Takes list** works on whole recordings. The controls **below the waveform** work on the
+marked section. The following actions leave the original WAV and MIDI intact.
+
+| What you need | What to do | Result |
+| --- | --- | --- |
+| Full recording in another app | Drag a row from **Takes** into a DAW, audio editor or folder | Original WAV offered for copying |
+| Only the marked audio | Drag the highlight or the **Drag WAV** handle directly into the other app | A WAV of just the section, with no new Take in the list |
+| A section to keep with its MIDI | Click **Extract Take** | A new Take with the selected audio and matching MIDI when available |
+| Full recording as MP3 | Select one Take and click **Export MP3…** above the list, or right-click it | An MP3 of the whole Take, even with markers set |
+| Marked section as MP3 | Click **MP3…** beside Extract Take | An MP3 of just the section |
+
+### Drag into a DAW
+
+Use **Ctrl-click** for individual Takes or **Shift-click** for a range, then drag the selected
+rows together. For a short section, grab **Drag WAV** below the timeline and hold the mouse
+button while FM1 Desk prepares the file. No extraction step is needed.
+
+**Copy dragged sections into your DAW project** if it normally links to files. Section drags
+use a cache. FM1 Desk removes cached WAVs older than seven days on a subsequent section drag.
+For a permanent file in the Takes folder, use Extract Take.
+
+### Extract a new Take
+
+The four-second selection above becomes `Night Drive-section.wav`. FM1 Desk opens the new Take
+with a fresh timeline. Click *Night Drive* again to return to its saved markers and loop.
+
+![Extract Take opens a four-second Night Drive-section with MIDI, then selecting the original restores its two-bar loop](docs/media/extract-take.gif)
+
+When extracting MIDI, FM1 Desk carries notes held at In into the new Take, ends held notes at
+Out and uses the ruler BPM for the new MIDI file. To bring MIDI into a DAW separately, open
+**Takes folder** and import the matching `.mid` file.
+
+### Export MP3
+
+Choose a destination and filename. FM1 Desk adds `.mp3` if needed and asks before replacing
+an existing file. You can keep recording while FFmpeg encodes. **Cancel export** discards the
+unfinished MP3. The destination is updated only after encoding succeeds.
+
+## Edit the Synth with the Panel
+
+Click **Panel** to show the Synth's four Tracks and the sound controls for the selected Track.
+The app remembers whether the Panel was visible. Felucca 1.0.4 or newer and SLOOP support the Panel.
+
+![The Panel switches from Analog to ENV, increases the release on Track 1 and mutes Track 3](docs/media/panel.gif)
+
+*In this example, dragging **REL** upward lengthens the release on T1. Clicking **M** under T3
+mutes that Track while T1 stays selected.*
+
+- **T1–T4** select the Track on both the desk and the Synth. Each strip has **LEVEL**, **PAN**
+  and **M** for mute.
+- **Engine and preset** pick the sound. Changing engine loads its first preset. Use **◀** and
+  **▶** to step through factory presets and your saved sounds for that engine.
+- **TEMPO** changes the Synth's tempo. The **BPM** field over the waveform changes the selected
+  Take's grid. The opening screenshot shows the Synth at 112 BPM and the Take at 120 BPM.
+- **Sound tabs** group the engine controls, ENV, LFO, VOICE, FX and, on Felucca, MOD. SLOOP
+  groups chord, strum and insert settings under VOICE and FX. Labels and ranges come from the firmware.
+
+Drag a knob up or down, hold **Shift** for smaller steps, scroll over it or double-click to type
+a value. Changes on the Synth appear on the Panel. The Panel follows parameter values independently
+of which page is open on the Synth. **Use SAVE on the Synth to keep sound edits.**
+
+## Listen through the computer
+
+**Passthrough** sends live audio to the computer's default output and requests 10 ms of latency
+from PipeWire. It starts enabled and remembers your choice. Select a different output in your
+desktop sound settings or `pavucontrol`.
+
+To silence the Synth speaker while keeping the computer's input at full level, use the setting
+for your firmware, then turn the Synth's **MASTER** knob down.
+
+| Firmware | How to set the USB level |
+| --- | --- |
+| [Felucca](https://github.com/hugelton/Felucca) 1.0.4 or newer | Click **PC only** to set **USB LEVEL** to **FIXED**. Click again to return to **MASTER**. The setting is also available under **Menu → AUDIO → USB LEVEL** and in the [Felucca web editor](https://hugelton.github.io/Felucca/webapp/editor/). |
+| [SLOOP](https://github.com/isod89/sloop-fm1) | On the Synth, choose **Menu → USB AUDIO → FULL**. The app's PC only button is unavailable on this firmware. |
+
+The Synth stores the USB level setting. In **MASTER** mode the knob controls both the speaker
+and the USB signal. In **FIXED** or **FULL** mode the knob controls the speaker independently.
+
+## Keyboard shortcuts
+
+| Key | Action |
+| --- | --- |
+| **R** | Start or finish a recording |
+| **K** | Save the available Rewind as a Take |
+| **Space** | Play, pause or resume the loaded Take |
+| **Home** | Return to In, or to the start if there are no markers |
+| **I** / **O** | Set In / Out at the playhead |
+| **L** | Toggle Loop for the marked section |
+| **Esc** | Clear both markers and turn off Loop |
+| **Enter** | Play the selected Take from the Takes list |
+| **F2** / **Delete** | Rename / move the selected Take to the trash with the list focused |
+
+## Files and storage
+
+| Location | Contents |
+| --- | --- |
+| `~/Music/FM1/` | Saved Takes. FM1 Desk uses the **FM1** subfolder of your configured music directory. **Takes folder** opens the actual location. |
+| `~/.cache/fm1-desk/rewind/` | Rolling audio and MIDI history for Keep |
+| `~/.cache/fm1-desk/sections/` | Temporary WAVs prepared for section drags |
+| `~/.config/fm1-desk/fm1-desk.conf` | Local app preferences and per-Take timeline settings |
+
+These are the usual Linux paths. Custom XDG directories can change them. Use **Rename** and
+**Delete** in the Takes list to keep a Take's WAV and MIDI together. Copy both files when moving
+a performance to another computer. The local timeline settings stay on this computer.
+
+## Troubleshooting
+
+| Symptom | What to check |
+| --- | --- |
+| **Synth not connected** | Check the USB data cable and the input list below. The app looks for an ALSA audio input whose name contains `Felucca` or `Hortator`. SLOOP uses the Felucca USB name. Hortator compatibility is unverified. |
+| The meters move but the computer is quiet | Enable Passthrough and check the desktop's default audio output. |
+| Turning down MASTER also quiets the recording | Set [the USB level](#listen-through-the-computer) to FIXED or FULL. |
+| Audio works but the Panel is unavailable | Check that the Synth has an ALSA MIDI port and that the firmware supports the Panel. Audio and MIDI use separate connections. |
+| A Take has no MIDI label | A MIDI file needs musical events. MIDI clock alone provides tempo information and creates no file. |
+| The timeline plays only part of a Take | Press **Esc** to forget its saved section, or turn off Loop for a single pass. |
+| MP3 export fails | Check that `ffmpeg` is on your `PATH` and that the encoder list includes `libmp3lame`. |
+
+<details>
+<summary>Terminal checks for audio, MIDI and MP3 support</summary>
+
+Run these from the same Linux session as FM1 Desk. The MIDI listing uses the optional
+`aconnect` utility.
+
+```sh
+command -v pw-record pw-loopback pactl
+pactl -f json list sources short
+aconnect -l
+ffmpeg -hide_banner -encoders | grep libmp3lame
+```
+
+</details>
 
 ## Development
+
+From a local checkout, use the test extra to run the suite. Tests use generated recordings
+and a [simulated Synth](tests/fake_synth.py). Install FFmpeg and `ffprobe` to include the
+MP3 integration tests.
 
 ```sh
 uv run --extra test pytest
 uv run fm1-desk
 ```
 
-`CONTEXT.md` defines the words the project uses: Synth, Synth audio, Passthrough, Take, Rewind,
-Panel and so on. `docs/adr/` records decisions that are hard to undo.
+See the [project vocabulary](CONTEXT.md) and the design notes on
+[sharing the ALSA MIDI port](docs/adr/0001-synth-midi-through-the-alsa-sequencer.md) and
+[how the Panel follows the Synth](docs/adr/0002-panel-redraws-values-not-the-screen.md).
 
 ## License
 
-GPL-3.0-or-later. See `LICENSE`.
+[GPL-3.0-or-later](LICENSE). FM1 Desk is independent of M-VAVE and Hügelton Instruments.
