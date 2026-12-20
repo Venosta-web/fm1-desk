@@ -302,3 +302,88 @@ def test_section_mp3_has_only_the_marked_audio(desk, tmp_path, monkeypatch):
     ]))
     assert len(samples) == 24000
     assert max(samples[:1000]) > 5000 and max(samples[-1000:]) > 5000
+
+
+def test_loop_uses_the_transport_and_resets_with_the_section(desk, tmp_path, monkeypatch):
+    from fm1desk import loop
+
+    sink = Mock()
+    sink.bytesFree.return_value = 4800 * 4
+    sink.start.return_value.write.side_effect = len
+    sink.processedUSecs.return_value = 0
+    monkeypatch.setattr(loop, "QAudioSink", lambda *_: sink)
+    source = saved_take(tmp_path, "Pulse")
+    desk.last_take = source
+    desk._take_drawn(source, [0.5], 1, 120)
+    toggle = desk.timeline.loop
+    assert not toggle.isEnabled() and not toggle.isChecked()
+    desk.lane._select(.25, .75)
+    toggle.click()
+    assert toggle.isChecked() and desk._loop is None
+
+    desk._play_pause()
+    desk.player.play.assert_not_called()
+    assert desk._loop.position() == .25
+    sink.processedUSecs.return_value = 50000
+    desk._tick()
+    assert desk.lane._position == .30
+    desk._play_pause()
+    assert desk._loop is None and toggle.isChecked()
+    desk.player.setPosition.assert_called_with(300)
+    desk.player.position.return_value = 300
+    sink.processedUSecs.return_value = 0
+    desk._play_pause()
+    assert desk._loop.position() == .30
+    desk._seek(.65)
+    assert desk._loop.position() == .65
+    desk._to_start()
+    assert desk._loop.position() == .25
+    desk._stop_clicked()
+    desk.player.setPosition.assert_called_with(250)
+    assert desk._loop is None and toggle.isChecked()
+
+    desk._play_pause()
+    desk.lane.clear_section()
+    assert desk._loop is None and not toggle.isChecked() and not toggle.isEnabled()
+    desk.player.play.assert_not_called()
+    desk.lane._select(.1, .2)
+    assert not toggle.isChecked()
+
+
+def test_loop_can_be_toggled_during_playback(desk, tmp_path, monkeypatch):
+    stream = Mock()
+    stream.position.return_value = 0.6
+    monkeypatch.setattr(app, "SectionLoop", lambda _: stream)
+    path = saved_take(tmp_path, "Pulse")
+    desk.last_take = path
+    desk._take_drawn(path, [0.5], 1, 120)
+    desk.lane._select(.25, .75)
+    desk.player.playbackState.return_value = app.QMediaPlayer.PlaybackState.PlayingState
+    desk.player.position.return_value = 450
+    desk.timeline.loop.click()
+    desk.player.pause.assert_called_once()
+    assert stream.start.call_args.args[:3] == (path, Section(.25, .75), .45)
+    desk.lane._select(.5, 1)
+    stream.set_section.assert_called_once_with(Section(.5, 1))
+    desk.timeline.loop.click()
+    stream.close.assert_called_once()
+    assert desk._loop is None
+    desk.player.setPosition.assert_called_with(600)
+    desk.player.play.assert_called_once()
+
+
+def test_unavailable_loop_output_leaves_preview_usable(desk, tmp_path, monkeypatch):
+    from fm1desk import loop
+
+    sink = Mock()
+    sink.start.return_value = None
+    monkeypatch.setattr(loop, "QAudioSink", lambda *_: sink)
+    desk.last_take = saved_take(tmp_path, "Riff")
+    desk._take_drawn(desk.last_take, [0.5], 1, 120)
+    desk.lane._select(.25, .75)
+    desk.timeline.loop.click()
+    desk._play_pause()
+    assert desk._loop is None and not desk.timeline.loop.isChecked()
+    assert "audio output" in desk.note.text()
+    desk._play_pause()
+    desk.player.play.assert_called_once()

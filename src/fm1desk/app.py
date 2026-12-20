@@ -31,6 +31,7 @@ from PyQt6.QtWidgets import (
 from . import settings as synth_settings
 from .firmware import firmware_of
 from .link import LinkError, SynthLink
+from .loop import SectionLoop
 from .mp3 import Mp3Export
 from .panel import Panel
 from .protocol import Info
@@ -258,6 +259,9 @@ class Window(QMainWindow):
         self.player.setAudioOutput(self.audio_out)
         self.player.positionChanged.connect(self._position_changed)
         self.player.playbackStateChanged.connect(lambda *_: self._refresh())
+        self._loop: SectionLoop | None = None
+        self.timeline.loop.toggled.connect(self._loop_toggled)
+        self.lane.section_changed.connect(self._loop_bounds_changed)
 
         QShortcut(QKeySequence(Qt.Key.Key_Space), self, activated=self._play_pause)
         QShortcut(QKeySequence(Qt.Key.Key_R), self, activated=self._record_shortcut)
@@ -265,6 +269,7 @@ class Window(QMainWindow):
         QShortcut(QKeySequence(Qt.Key.Key_K), self, activated=self._keep_clicked)
         QShortcut(QKeySequence(Qt.Key.Key_I), self, activated=lambda: self.lane.set_marker(True))
         QShortcut(QKeySequence(Qt.Key.Key_O), self, activated=lambda: self.lane.set_marker(False))
+        QShortcut(QKeySequence(Qt.Key.Key_L), self, activated=self.timeline.loop.click)
         QShortcut(QKeySequence(Qt.Key.Key_Escape), self, activated=self.lane.clear_section)
 
         self._poll = QTimer(self, interval=POLL_MS, timeout=self._check_synth)
@@ -467,7 +472,7 @@ class Window(QMainWindow):
             if self.synth is None:
                 self.record_btn.setChecked(False)
                 return
-            self.player.stop()
+            self._stop_playback()
             self.take = Take(takes_folder(), self.synth.rate, self.synth.channels)
             self.trail = PeakTrail(self.synth.channels, self.synth.rate // TRAIL_COLUMNS_PER_SECOND)
             self.lane.show_recording(self.trail.columns)
@@ -656,7 +661,8 @@ class Window(QMainWindow):
             self._load_take(path)
         if play:
             self._to_start()
-            self.player.play()
+            if self._loop is None:
+                self._play()
 
     def _take_menu(self, pos) -> None:
         item = self.take_list.itemAt(pos)
@@ -817,7 +823,7 @@ class Window(QMainWindow):
             return
         loaded = path == self.last_take
         if loaded:
-            self.player.stop()
+            self._stop_playback()
             self.player.setSource(QUrl())  # let go of the file
         try:
             new = rename_take(path, name)
@@ -836,7 +842,7 @@ class Window(QMainWindow):
         if answer != QMessageBox.StandardButton.Yes:
             return
         if path == self.last_take:
-            self.player.stop()
+            self._stop_playback()
             self.player.setSource(QUrl())
             self.last_take = None
             self.lane.set_empty_text("No Take selected")
@@ -855,7 +861,7 @@ class Window(QMainWindow):
     def _load_take(self, path: Path) -> None:
         self.last_take = path
         self._select_in_list()
-        self.player.stop()
+        self._stop_playback()
         self.player.setSource(QUrl.fromLocalFile(str(path)))
         self.take_name.setText(path.name)
         self.take_length.setText("")
@@ -883,13 +889,68 @@ class Window(QMainWindow):
     def _play_pause(self) -> None:
         if self.take is not None or self.last_take is None:
             return
-        if self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
+        if self._loop is not None:
+            self._pause_loop()
+        elif self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
             self.player.pause()
         else:
-            section = self.lane.section
-            if section and not section.start <= self.player.position() / 1000 < section.end:
-                self._to_start()
-            self.player.play()
+            self._play()
+
+    def _play(self) -> None:
+        section = self.lane.section
+        ms = self.player.position()
+        if section and self.timeline.loop.isChecked() and self.last_take is not None:
+            if self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
+                self.player.pause()
+            self._loop = SectionLoop(self)
+            self._loop.failed.connect(self._loop_failed)
+            volume = 0.0 if self.audio_out.isMuted() else self.audio_out.volume()
+            # Home and Stop park the media player at In, rounded to milliseconds.
+            position = section.start if ms == round(section.start * 1000) else ms / 1000
+            try:
+                self._loop.start(self.last_take, section, position, volume)
+            except (OSError, EOFError, ValueError, wave.Error) as error:
+                self._loop_failed(str(error))
+            self._refresh()
+            return
+        if section and not section.start <= ms / 1000 < section.end:
+            self._to_start()
+        self.player.play()
+
+    def _loop_toggled(self, on: bool) -> None:
+        if on and self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
+            self._play()
+        elif not on and self._loop is not None:
+            self._pause_loop()
+            if self.lane.section is not None:  # finish the current pass in preview mode
+                self.player.play()
+
+    def _loop_bounds_changed(self) -> None:
+        if self._loop is not None and self.lane.section is not None:
+            try:
+                self._loop.set_section(self.lane.section)
+            except (OSError, ValueError, wave.Error) as error:
+                self._loop_failed(str(error))
+
+    def _loop_failed(self, error: str) -> None:
+        self._stop_playback()
+        self.timeline.loop.setChecked(False)
+        self.note.setText(f"Could not loop this section. {error}")
+
+    def _pause_loop(self) -> None:
+        assert self._loop is not None
+        position = self._loop.position()
+        self._loop.close()
+        self._loop = None
+        self.player.setPosition(round(position * 1000))
+        self._refresh()
+
+    def _stop_playback(self) -> None:
+        if self._loop is not None:
+            self._loop.close()
+            self._loop = None
+        self.player.stop()
+        self._refresh()
 
     def _stop_clicked(self) -> None:
         if self.take is not None:
@@ -897,21 +958,30 @@ class Window(QMainWindow):
             self._finish_take(cut_short=False)
             self._refresh()
         else:
-            self.player.stop()
+            self._stop_playback()
             self._to_start()
 
     def _to_start(self) -> None:
         if self.take is None:
-            self.player.setPosition(round(self.lane.section.start * 1000) if self.lane.section else 0)
+            self._set_position(self.lane.section.start if self.lane.section else 0)
+
+    def _set_position(self, seconds: float) -> None:
+        if self._loop is not None:
+            try:
+                self._loop.seek(seconds)
+            except (OSError, ValueError, wave.Error) as error:
+                self._loop_failed(str(error))
+        else:
+            self.player.setPosition(round(seconds * 1000))
 
     def _seek(self, fraction: float) -> None:
-        duration = self.player.duration()
+        duration = self.lane.duration
         if duration > 0:
-            self.player.setPosition(int(duration * fraction))
+            self._set_position(duration * fraction)
 
     def _position_changed(self, ms: int) -> None:
         duration = self.player.duration()
-        if duration > 0 and self.take is None:
+        if duration > 0 and self.take is None and self._loop is None:
             self.lane.set_position(ms / duration)
             section = self.lane.section
             if (section and ms >= section.end * 1000
@@ -939,7 +1009,7 @@ class Window(QMainWindow):
             self.firmware.setText("")
             self.firmware.setToolTip("")
         recording = self.take is not None
-        playing = self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
+        playing = self._loop is not None or self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
         self.record_btn.setEnabled(connected)
         self.record_btn.setChecked(recording)
         has_take = self.last_take is not None and not recording
@@ -957,6 +1027,10 @@ class Window(QMainWindow):
         if self.take is not None:
             self.time.show_time(self.take.seconds, recording=True)
             self.lane.update()
+        elif self._loop is not None:
+            position = self._loop.position()
+            self.lane.set_position(position / self.lane.duration)
+            self.time.show_time(position, recording=False)
         else:
             self.time.show_time(self.player.position() / 1000, recording=False)
 
@@ -983,7 +1057,7 @@ class Window(QMainWindow):
             self.take = None
         self._drain_midi()
         self.rewind.close()  # what the Rewind holds stays for next time
-        self.player.stop()
+        self._stop_playback()
         self._stop_remote()
         proc_capture, self.capture = self.capture, None
         self._stop(proc_capture)

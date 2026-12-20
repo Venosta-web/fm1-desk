@@ -126,14 +126,19 @@ class Section:
     def duration(self) -> float:
         return self.end - self.start
 
+    def frames(self, rate: int, total: int) -> tuple[int, int]:
+        """The same half-open frame range for playback, extraction and dragging."""
+        first, stop = round(self.start * rate), round(self.end * rate)
+        if not first < stop <= total:
+            raise ValueError("Choose a section within the Take.")
+        return first, stop
+
 
 def _copy_section(path: Path, section: Section, audio: Path) -> Section:
     """Stream the marked frames into a WAV and return their exact times for MIDI."""
     with wave.open(str(path), "rb") as source:
         rate = source.getframerate()
-        first, stop = round(section.start * rate), round(section.end * rate)
-        if not first < stop <= source.getnframes():
-            raise ValueError("Choose a section within the Take.")
+        first, stop = section.frames(rate, source.getnframes())
         source.setpos(first)
         with wave.open(str(audio), "wb") as out:
             out.setparams(source.getparams())
