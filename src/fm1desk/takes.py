@@ -5,13 +5,14 @@ from __future__ import annotations
 import array
 import math
 import subprocess
+import tempfile
 import time
 import wave
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from .smf import has_notes, write_midi_file
+from .smf import has_notes, midi_section, write_midi_file
 
 SAMPLE_WIDTH = 2  # 16-bit, the Synth's own format
 
@@ -107,6 +108,64 @@ def _unique(path: Path) -> Path:
     while taken(candidate := path.with_stem(f"{path.stem}-{n}")):
         n += 1
     return candidate
+
+
+@dataclass(frozen=True)
+class Section:
+    """The two markers on a saved Take, in seconds. The Out frame is excluded."""
+
+    start: float
+    end: float
+
+    def __post_init__(self) -> None:
+        if not 0 <= self.start < self.end or not math.isfinite(self.end):
+            raise ValueError("Set In before Out.")
+
+    @property
+    def duration(self) -> float:
+        return self.end - self.start
+
+
+def extract_section(path: Path, section: Section, bpm: float) -> Path:
+    """Make a new Take without loading the whole recording or exposing a partial WAV."""
+    with tempfile.TemporaryDirectory(dir=path.parent, prefix=".fm1-") as work:
+        audio = Path(work) / "section.wav"
+        with wave.open(str(path), "rb") as source:
+            rate = source.getframerate()
+            first, stop = round(section.start * rate), round(section.end * rate)
+            if not first < stop <= source.getnframes():
+                raise ValueError("Choose a section within the Take.")
+            source.setpos(first)
+            with wave.open(str(audio), "wb") as out:
+                out.setparams(source.getparams())
+                out.setnframes(stop - first)
+                left = stop - first
+                while left:
+                    count = min(left, 65536)
+                    chunk = source.readframes(count)
+                    if len(chunk) != count * source.getsampwidth() * source.getnchannels():
+                        raise ValueError("The Take ended before the Out marker.")
+                    out.writeframesraw(chunk)
+                    left -= count
+
+        midi = midi_path(path)
+        if midi.exists():
+            data = midi_section(midi, first / rate, stop / rate, bpm)
+            if data:
+                midi_path(audio).write_bytes(data)
+
+        target = _unique(path.with_stem(f"{path.stem}-section"))
+        # Publish the completed pair in the same folder. A competing writer cannot be overwritten.
+        has_midi = midi_path(audio).exists()
+        if has_midi:
+            midi_path(target).hardlink_to(midi_path(audio))
+        try:
+            target.hardlink_to(audio)
+        except OSError:
+            if has_midi:
+                midi_path(target).unlink(missing_ok=True)
+            raise
+        return target
 
 
 @dataclass(frozen=True)
