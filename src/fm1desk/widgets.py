@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import math
+from pathlib import Path
 
-from PyQt6.QtCore import QRectF, Qt, pyqtSignal
+from PyQt6.QtCore import QMimeData, QRectF, Qt, QUrl, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPen
-from PyQt6.QtWidgets import QLabel, QSizePolicy, QWidget
+from PyQt6.QtWidgets import QLabel, QListWidget, QSizePolicy, QWidget
 
 from .waveform import to_db
 
@@ -65,6 +66,41 @@ QTabBar::tab {
 QTabBar::tab:selected { color: #e6fffb; border-bottom: 2px solid #5fb3a8; }
 QTabBar::tab:disabled { color: #3a3f4a; }
 """
+
+
+class TakeList(QListWidget):
+    """Offer saved WAV files to other apps, keeping the originals in the Takes folder."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setDragDropMode(self.DragDropMode.DragOnly)
+        self.setSelectionMode(self.SelectionMode.ExtendedSelection)
+
+    def selected_path(self) -> Path | None:
+        """Actions on one Take are available only with a single selection."""
+        items = self.selectedItems()
+        if len(items) != 1:
+            return None
+        path = items[0].data(Qt.ItemDataRole.UserRole)
+        return Path(path) if path else None
+
+    def mimeTypes(self) -> list[str]:
+        return ["text/uri-list"]
+
+    def mimeData(self, items) -> QMimeData | None:
+        urls = []
+        for item in items:
+            path = item.data(Qt.ItemDataRole.UserRole)
+            if path and Path(path).is_file():
+                urls.append(QUrl.fromLocalFile(path))
+        if not urls:
+            return None
+        data = QMimeData()
+        data.setUrls(urls)
+        return data
+
+    def startDrag(self, supported_actions) -> None:
+        super().startDrag(Qt.DropAction.CopyAction)
 
 
 class TimeDisplay(QLabel):

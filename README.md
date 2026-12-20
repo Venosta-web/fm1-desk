@@ -7,6 +7,7 @@ computer over USB. FM1 Desk lets you:
 - **Passthrough**: hear the synth through your computer's speakers with low delay (10 ms)
 - **Record Takes**: save WAV files at the synth's own sample rate in `~/Music/FM1/`, with what
   the synth played over MIDI beside them as a `.mid`
+- Drag Takes into other apps or **Export MP3** to share a smaller audio file
 - **Keep**: the app always holds the last 15 minutes of the synth's audio and MIDI (the
   **Rewind**), even when Record is off. Press **Keep** (or **K**) to save them as a Take
 - **PC only**: hear the synth on the computer while its own speaker stays quiet
@@ -74,9 +75,19 @@ silence in the kept Take. What the Rewind holds survives closing the app.
 The **▾** beside Keep turns the Rewind off (which deletes what it held) and sets how much it keeps:
 5, 15, 30 or 60 minutes. Fifteen minutes of 48 kHz stereo takes about 170 MB.
 
+## Use Takes in other apps
+
+Drag a saved Take from the **Takes** list into an audio editor, a DAW or a folder to copy its WAV.
+Use **Ctrl-click** to select several Takes or **Shift-click** to select a range, then drag them together.
+
+To make an MP3, select one Take and click **Export MP3…** above the list, or right-click the Take
+and choose **Export MP3…**. Choose where to save it. The desk keeps recording while it exports.
+**Cancel export** discards the unfinished MP3. The original WAV and any MIDI file stay in place.
+
 ## Requirements
 
 - Linux with PipeWire, including `pw-record`, `pw-loopback` and `pactl` (`pipewire-pulse`)
+- For MP3 export only, `ffmpeg` with the `libmp3lame` encoder
 - ALSA MIDI (the sequencer) for the Panel, PC only and the synth's MIDI; `python-rtmidi` is installed
   with the app
 - Python 3.10 or newer
