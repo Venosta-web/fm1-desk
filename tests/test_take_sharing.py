@@ -12,6 +12,7 @@ from PyQt6.QtTest import QSignalSpy, QTest
 from PyQt6.QtWidgets import QApplication, QFileDialog, QMessageBox
 
 from fm1desk import app
+from fm1desk.smf import midi_file_bytes
 from fm1desk.takes import Section, Take, midi_path, rename_take
 from fm1desk.timeline import section_key
 
@@ -94,11 +95,94 @@ def test_remember_each_section_and_loop_without_auto_playing(desk, tmp_path):
     assert all(p.read_bytes() == data for p, data in originals.items())
 
 
-def test_markers_survive_restart_and_rename_but_not_reuse_of_a_name(desk, tmp_path, monkeypatch):
+def test_grid_survives_without_markers_and_clear_only_forgets_the_section(desk, tmp_path):
+    first = saved_take(tmp_path, "Funk")
+    second = saved_take(tmp_path, "Waltz")
+    midi_path(second).write_bytes(midi_file_bytes([], bpm=96))
+    originals = {p: p.read_bytes() for p in (first, midi_path(first), second, midi_path(second))}
+    grid = desk.timeline
+    load_take(desk, first)
+    grid.tempo.setValue(137.25)
+    grid.snap.click()
+    load_take(desk, second)
+    assert grid.tempo.value() == desk.lane.bpm == 96
+    assert not grid.snap.isChecked() and not desk.lane.snap
+    grid.tempo.setValue(84.5)
+    load_take(desk, first)
+    assert grid.tempo.value() == desk.lane.bpm == 137.25
+    assert grid.snap.isChecked() and desk.lane.snap
+    assert desk.lane.section is None
+    desk.lane.set_position(.41)
+    grid.mark_in.click()
+    assert desk.lane.section == Section(60 / 137.25, 1)
+    grid.loop.click()
+    grid.clear.click()
+    load_take(desk, second)
+    assert grid.tempo.value() == desk.lane.bpm == 84.5 and not grid.snap.isChecked()
+    load_take(desk, first)
+    assert grid.tempo.value() == desk.lane.bpm == 137.25
+    assert grid.snap.isChecked() and desk.lane.snap
+    assert desk.lane.section is None and not grid.loop.isChecked()
+    grid.snap.click()
+    load_take(desk, first)
+    assert not grid.snap.isChecked() and not desk.lane.snap
+    assert grid.tempo.value() == 137.25
+    assert all(p.read_bytes() == data for p, data in originals.items())
+
+
+def test_snap_and_legacy_markers_follow_midi_until_tempo_is_edited(desk, tmp_path):
+    path = saved_take(tmp_path, "Old Take")
+    desk.settings.setValue(section_key(path), '{"in":0.1,"out":0.6,"loop":true}')
+    midi_path(path).write_bytes(midi_file_bytes([], bpm=93))
+    load_take(desk, path)
+    assert desk.lane.bpm == 93 and not desk.lane.snap
+    desk.timeline.snap.click()
+    midi_path(path).write_bytes(midi_file_bytes([], bpm=115))
+    load_take(desk, path)
+    assert desk.lane.bpm == 115 and desk.lane.snap
+    assert desk.lane.section == Section(.1, .6) and desk.timeline.loop.isChecked()
+    desk._load_take(path)
+    desk.timeline.tempo.setValue(122.5)  # edit before the worker returns the MIDI tempo
+    wait_for_waveform(desk)
+    assert desk.lane.bpm == 122.5
+    load_take(desk, path)
+    assert desk.lane.bpm == 122.5 and desk.lane.snap
+    assert desk.lane.section == Section(.1, .6) and desk.timeline.loop.isChecked()
+
+
+def test_switching_takes_commits_a_typed_bpm_to_the_previous_take(desk, tmp_path):
+    first = saved_take(tmp_path, "Funk")
+    second = saved_take(tmp_path, "Bass")
+    load_take(desk, first)
+    tempo = desk.timeline.tempo
+    tempo.selectAll()
+    QTest.keyClicks(tempo, "138")
+    load_take(desk, second)
+    assert desk.lane.bpm == 120
+    load_take(desk, first)
+    assert desk.lane.bpm == 138
+
+
+def test_bad_grid_settings_do_not_discard_markers_and_vice_versa(desk, tmp_path):
+    path = saved_take(tmp_path, "Sketch")
+    key = section_key(path)
+    desk.settings.setValue(key, '{"bpm":401,"snap":"false","in":0,"out":0.5,"loop":true}')
+    load_take(desk, path)
+    assert desk.lane.bpm == 120 and not desk.lane.snap
+    assert desk.lane.section == Section(0, .5) and desk.timeline.loop.isChecked()
+    desk.settings.setValue(key, '{"bpm":95.75,"snap":true,"in":3,"out":0.5,"loop":true}')
+    load_take(desk, path)
+    assert desk.lane.bpm == 95.75 and desk.lane.snap
+    assert desk.lane.section is None and not desk.timeline.loop.isChecked()
+
+
+def test_timeline_survives_restart_and_rename_but_not_reuse_of_a_name(desk, tmp_path, monkeypatch):
     source = saved_take(tmp_path, "Riff")
     load_take(desk, source)
     desk.lane._select(.25, .75)
     desk.timeline.loop.click()
+    desk.timeline.tempo.setValue(112.75)
+    desk.timeline.snap.click()
     desk.close()
     renamed = rename_take(source, "New name")
     monkeypatch.setattr(app, "QSettings", lambda *_: QSettings(
@@ -109,10 +193,12 @@ def test_markers_survive_restart_and_rename_but_not_reuse_of_a_name(desk, tmp_pa
         assert reopened.last_take == renamed
         assert reopened.lane.section == Section(.25, .75)
         assert reopened.timeline.loop.isChecked()
+        assert reopened.lane.bpm == 112.75 and reopened.lane.snap
         reopened.player.play.assert_not_called()
         replacement = saved_take(tmp_path, "Riff")
         load_take(reopened, replacement)
         assert reopened.lane.section is None and not reopened.timeline.loop.isChecked()
+        assert reopened.lane.bpm == 120 and not reopened.lane.snap
     finally:
         reopened.close()
 
