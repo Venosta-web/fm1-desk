@@ -1,13 +1,45 @@
 """The Take timeline's beat ruler, navigation and section controls."""
 
-from PyQt6.QtCore import Qt, pyqtSignal
+import json
+import wave
+from pathlib import Path
+
+from PyQt6.QtCore import QSettings, Qt, pyqtSignal
 from PyQt6.QtWidgets import (
     QApplication, QDoubleSpinBox, QHBoxLayout, QLabel, QPushButton, QScrollBar, QVBoxLayout, QWidget,
 )
 
 from .smf import DEFAULT_BPM
+from .takes import Section
 from .waveform import time_text
 from .widgets import WaveformView
+
+
+def section_key(path: Path) -> str | None:
+    """A rename keeps the WAV's identity. Reusing its name starts a fresh Take."""
+    try:
+        info = path.stat()
+    except OSError:
+        return None
+    return f"sections/{info.st_ino}-{info.st_mtime_ns}-{info.st_size}"
+
+
+def _saved_section(path: Path, value: str) -> tuple[float, Section, bool] | None:
+    """Validate the markers against the WAV header before starting playback."""
+    if not value:
+        return None
+    try:
+        data = json.loads(value)
+        start, end, loop = data["in"], data["out"], data["loop"]
+        if type(start) not in (float, int) or type(end) not in (float, int) or not isinstance(loop, bool):
+            return None
+        section = Section(start, end)
+        with wave.open(str(path), "rb") as wav:
+            rate, total = wav.getframerate(), wav.getnframes()
+        section.frames(rate, total)
+        return total / rate, section, loop
+    except (OSError, EOFError, wave.Error, KeyError, TypeError, ValueError, OverflowError):
+        return None  # A damaged setting must not prevent opening a Take.
 
 
 def _button(text: str, tip: str, slot=None) -> QPushButton:
@@ -54,8 +86,10 @@ class TakeTimeline(QWidget):
     mp3_requested = pyqtSignal()
     drag_requested = pyqtSignal()
 
-    def __init__(self) -> None:
+    def __init__(self, settings: QSettings) -> None:
         super().__init__()
+        self._settings = settings
+        self._section_key: str | None = None
         self.wave = WaveformView()
         self._extracting = self._exporting = False
 
@@ -131,10 +165,30 @@ class TakeTimeline(QWidget):
         layout.addWidget(self.scroll)
         layout.addWidget(self.footer)
         self.wave.section_changed.connect(self._show_section)
+        self.wave.section_edited.connect(self._save_section)
+        self.loop.clicked.connect(self._save_section)
         self.wave.view_changed.connect(self._show_view)
         self.wave.cursor_changed.connect(self._show_position)
         self._show_view()
         self._show_section()
+
+    def load_take(self, path: Path) -> None:
+        # A double-click can start playback before the waveform worker finishes.
+        self._section_key = section_key(path)
+        value = self._settings.value(self._section_key, "") if self._section_key else ""
+        seconds, section, loop = _saved_section(path, value) or (0.0, None, False)
+        self.wave.show_take([], path.name, seconds, section)
+        self.loop.setChecked(loop)
+
+    def _save_section(self) -> None:
+        if self._section_key is None:
+            return
+        section = self.wave.section
+        if section is None:
+            self._settings.remove(self._section_key)
+        else:
+            data = {"in": section.start, "out": section.end, "loop": self.loop.isChecked()}
+            self._settings.setValue(self._section_key, json.dumps(data))
 
     def _tempo_changed(self, bpm: float) -> None:
         self.wave.bpm = bpm

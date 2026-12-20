@@ -43,7 +43,7 @@ from .takes import (
     RenameError, Section, Take, drag_section_wav, extract_section, list_takes, midi_path, rename_take,
     takes_folder,
 )
-from .timeline import TakeTimeline
+from .timeline import TakeTimeline, section_key
 from .waveform import PeakTrail, channel_peaks, wav_columns
 from .widgets import STYLE, StereoMeter, TakeList, TimeDisplay, db_text
 
@@ -180,7 +180,7 @@ class Window(QMainWindow):
         transport.addWidget(open_btn)
 
         # Take lane and meter.
-        self.timeline = TakeTimeline()
+        self.timeline = TakeTimeline(self.settings)
         self.lane = self.timeline.wave
         self.lane.seek_requested.connect(self._seek)
         self.timeline.extract_requested.connect(self._extract_section)
@@ -259,6 +259,8 @@ class Window(QMainWindow):
         self.player.setAudioOutput(self.audio_out)
         self.player.positionChanged.connect(self._position_changed)
         self.player.playbackStateChanged.connect(lambda *_: self._refresh())
+        self._preview_pending = False
+        self.player.mediaStatusChanged.connect(self._media_status_changed)
         self._loop: SectionLoop | None = None
         self.timeline.loop.toggled.connect(self._loop_toggled)
         self.lane.section_changed.connect(self._loop_bounds_changed)
@@ -849,12 +851,15 @@ class Window(QMainWindow):
             self.lane.show_take([], "")
             self.take_name.setText("No Take selected")
             self.take_length.setText("")
+        key = section_key(path)
         for file in (path, midi_path(path)):  # the Take's audio and its Synth MIDI go together
             if file != path and not file.exists():
                 continue
             result = QFile.moveToTrash(str(file))  # PyQt6 returns (ok, path in trash)
             if not (result[0] if isinstance(result, tuple) else result):
                 QMessageBox.warning(self, "Delete Take", f"Could not move {file.name} to the trash.")
+            elif file == path and key is not None:
+                self.settings.remove(key)
         self._fill_take_list()
         self._refresh()
 
@@ -865,7 +870,7 @@ class Window(QMainWindow):
         self.player.setSource(QUrl.fromLocalFile(str(path)))
         self.take_name.setText(path.name)
         self.take_length.setText("")
-        self.lane.show_take([], path.name)
+        self.timeline.load_take(path)
         self.lane.set_empty_text("Drawing waveform…")
 
         def work() -> None:
@@ -884,12 +889,18 @@ class Window(QMainWindow):
         self.timeline.tempo.setValue(bpm)
         self.take_length.setText(_clock(seconds))
         self.lane.set_empty_text("Empty Take")
-        self.lane.show_take(columns, path.name, seconds)
+        if seconds and self.lane.duration == seconds:
+            self.lane.set_columns(columns)
+        else:
+            self.lane.show_take(columns, path.name, seconds)
 
     def _play_pause(self) -> None:
         if self.take is not None or self.last_take is None:
             return
-        if self._loop is not None:
+        if self._preview_pending:
+            self._preview_pending = False
+            self._refresh()
+        elif self._loop is not None:
             self._pause_loop()
         elif self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
             self.player.pause()
@@ -897,6 +908,7 @@ class Window(QMainWindow):
             self._play()
 
     def _play(self) -> None:
+        self._preview_pending = False
         section = self.lane.section
         ms = self.player.position()
         if section and self.timeline.loop.isChecked() and self.last_take is not None:
@@ -913,9 +925,24 @@ class Window(QMainWindow):
                 self._loop_failed(str(error))
             self._refresh()
             return
-        if section and not section.start <= ms / 1000 < section.end:
-            self._to_start()
+        if section:
+            # Qt ignores seeks while loading. Never preview from zero before In.
+            if self.player.mediaStatus() == QMediaPlayer.MediaStatus.LoadingMedia:
+                self._preview_pending = True
+                self._refresh()
+                return
+            if not section.start <= ms / 1000 < section.end:
+                self._to_start()
         self.player.play()
+
+    def _media_status_changed(self, status: QMediaPlayer.MediaStatus) -> None:
+        if not self._preview_pending:
+            return
+        if status == QMediaPlayer.MediaStatus.LoadedMedia:
+            self._play()
+        elif status in (QMediaPlayer.MediaStatus.NoMedia, QMediaPlayer.MediaStatus.InvalidMedia):
+            self._preview_pending = False
+            self._refresh()
 
     def _loop_toggled(self, on: bool) -> None:
         if on and self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
@@ -946,6 +973,7 @@ class Window(QMainWindow):
         self._refresh()
 
     def _stop_playback(self) -> None:
+        self._preview_pending = False
         if self._loop is not None:
             self._loop.close()
             self._loop = None
@@ -1009,7 +1037,8 @@ class Window(QMainWindow):
             self.firmware.setText("")
             self.firmware.setToolTip("")
         recording = self.take is not None
-        playing = self._loop is not None or self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
+        playing = (self._preview_pending or self._loop is not None
+                   or self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState)
         self.record_btn.setEnabled(connected)
         self.record_btn.setChecked(recording)
         has_take = self.last_take is not None and not recording
