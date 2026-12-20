@@ -196,6 +196,7 @@ class WaveformView(QWidget):
 
     seek_requested = pyqtSignal(float)  # fraction of the full Take
     section_changed = pyqtSignal()
+    section_edited = pyqtSignal()  # a completed user edit, never a Take change
     drag_requested = pyqtSignal()
     view_changed = pyqtSignal()
     cursor_changed = pyqtSignal(float)
@@ -213,7 +214,8 @@ class WaveformView(QWidget):
         self.section: Section | None = None
         self.show_take([], "")
 
-    def show_take(self, columns: list[float], title: str, seconds: float = 0.0) -> None:
+    def show_take(self, columns: list[float], title: str, seconds: float = 0.0,
+                  section: Section | None = None) -> None:
         self._columns, self._title = columns, title
         self._recording = False
         self._position = 0.0
@@ -221,12 +223,19 @@ class WaveformView(QWidget):
         self.duration = seconds
         self._anchor = None
         self._peaks = []
-        self.clear_section()
+        self.section = section
+        self.section_changed.emit()
         self.set_view(0, seconds)
         self.setToolTip(
             "Click to seek or drag to mark a section. Drag the highlighted audio into another app.\n"
             "Drag on the ruler to mark a new section. Scroll to zoom." if seconds else ""
         )
+
+    def set_columns(self, columns: list[float]) -> None:
+        """Finish drawing without disturbing playback or edits made while loading."""
+        self._columns = columns
+        self._peaks = []
+        self.update()
 
     def show_recording(self, columns: list[float]) -> None:
         self.show_take(columns, "Recording…")
@@ -262,9 +271,12 @@ class WaveformView(QWidget):
             event.ignore()
 
     def clear_section(self) -> None:
-        self.section = None
         self._anchor = None
+        if self.section is None:
+            return
+        self.section = None
         self.section_changed.emit()
+        self.section_edited.emit()
         self.update()
 
     def _snap_time(self, seconds: float) -> float:
@@ -294,6 +306,8 @@ class WaveformView(QWidget):
     def _select(self, start: float, end: float) -> None:
         self.section = Section(start, end)
         self.section_changed.emit()
+        if self._anchor is None:
+            self.section_edited.emit()
         self.update()
 
     def _x(self, seconds: float) -> int:
@@ -376,6 +390,8 @@ class WaveformView(QWidget):
         self.mouseMoveEvent(event)
         if not self._dragged:
             self.seek_requested.emit(self._anchor / self.duration)
+        else:
+            self.section_edited.emit()
         self._anchor = None
 
     def _draw_grid(self, p: QPainter, w: int, h: int) -> None:

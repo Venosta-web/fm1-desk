@@ -102,12 +102,16 @@ and choose **Export MP3…**. Choose where to save it. The desk keeps recording 
 2. Press **Home** to return to In and **Space** to preview up to Out. Turn on **Loop** (**L**)
    before or during playback to repeat the marked section. You can move the markers while
    listening. **Space** pauses or resumes, and **Stop** returns to In with Loop still enabled.
-   Turn Loop off to finish the current pass. **Clear**, **Esc** or loading another Take
-   removes the markers and turns Loop off.
+   Turn Loop off to finish the current pass.
 3. **Extract Take** saves and opens a new WAV in the Takes folder, with the matching MIDI when
    present. The name ends in `-section` and gets a number if needed. The original stays intact.
    The **MP3…** button beside Extract Take exports just the section. **Export MP3…** above the
    Takes list still exports the whole Take.
+
+FM1 Desk automatically remembers **In**, **Out** and **Loop** for each Take on this computer,
+even after a rename or restart. Selecting a Take restores them without starting playback.
+Press **Clear** or **Esc** to forget the markers and turn off Loop for that Take.
+New Takes, including extracted sections, start with no markers and Loop off.
 
 The upper ruler counts bars and beats in 4/4 from the start of the Take. For example, **3.2**
 means bar 3, beat 2. The lower scale shows elapsed time. The ruler uses the saved MIDI tempo,

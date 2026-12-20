@@ -13,6 +13,7 @@ from PyQt6.QtWidgets import QApplication, QFileDialog, QMessageBox
 
 from fm1desk import app
 from fm1desk.takes import Section, Take, midi_path, rename_take
+from fm1desk.timeline import section_key
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -44,6 +45,161 @@ def saved_take(folder, name):
     take.write(bytes(48000 * 4))
     take.add_midi(take.start_time, b"\x90\x3c\x60")
     return rename_take(take.close(), name)
+
+
+def wait_for_waveform(desk):
+    # Wait for the UI to handle the worker's signal, even if it already fired.
+    for _ in range(500):
+        if desk.take_length.text():
+            return
+        QTest.qWait(10)
+    pytest.fail("The waveform did not finish loading")
+
+
+def load_take(desk, path):
+    desk._load_take(path)
+    wait_for_waveform(desk)
+
+
+def test_remember_each_section_and_loop_without_auto_playing(desk, tmp_path):
+    first = saved_take(tmp_path, "Flöte #1")
+    second = saved_take(tmp_path, "Bass")
+    originals = {p: p.read_bytes() for p in (first, midi_path(first), second, midi_path(second))}
+    load_take(desk, first)
+    lane = desk.lane
+    lane.resize(1001, 200)
+    QTest.mousePress(lane, Qt.MouseButton.LeftButton, pos=QPoint(100, 75))
+    QTest.mouseMove(lane, QPoint(634, 75))
+    QTest.mouseRelease(lane, Qt.MouseButton.LeftButton, pos=QPoint(635, 75))
+    desk.timeline.loop.click()
+    load_take(desk, second)
+    assert lane.section is None and not desk.timeline.loop.isChecked()
+    lane.set_position(12347 / 48000)
+    desk.timeline.mark_in.click()
+    lane.set_position(39991 / 48000)
+    desk.timeline.mark_out.click()
+    desk.timeline.loop.click()
+    desk.timeline.loop.click()
+    load_take(desk, first)
+    assert lane.section == Section(.1, .635)
+    assert desk.timeline.loop.isChecked() and desk.timeline.extract.isEnabled()
+    assert desk._loop is None
+    desk.player.play.assert_not_called()
+    desk.timeline.clear.click()
+    load_take(desk, second)
+    assert lane.section == Section(12347 / 48000, 39991 / 48000)
+    assert not desk.timeline.loop.isChecked() and desk.timeline.loop.isEnabled()
+    load_take(desk, first)
+    assert lane.section is None and not desk.timeline.loop.isEnabled()
+    assert all(p.read_bytes() == data for p, data in originals.items())
+
+
+def test_markers_survive_restart_and_rename_but_not_reuse_of_a_name(desk, tmp_path, monkeypatch):
+    source = saved_take(tmp_path, "Riff")
+    load_take(desk, source)
+    desk.lane._select(.25, .75)
+    desk.timeline.loop.click()
+    desk.close()
+    renamed = rename_take(source, "New name")
+    monkeypatch.setattr(app, "QSettings", lambda *_: QSettings(
+        str(tmp_path / "settings.ini"), QSettings.Format.IniFormat))
+    reopened = app.Window()
+    try:
+        wait_for_waveform(reopened)
+        assert reopened.last_take == renamed
+        assert reopened.lane.section == Section(.25, .75)
+        assert reopened.timeline.loop.isChecked()
+        reopened.player.play.assert_not_called()
+        replacement = saved_take(tmp_path, "Riff")
+        load_take(reopened, replacement)
+        assert reopened.lane.section is None and not reopened.timeline.loop.isChecked()
+    finally:
+        reopened.close()
+
+
+@pytest.mark.parametrize("value", [
+    "broken",
+    '{"in":0.2,"out":0.1,"loop":true}',
+    '{"in":0.2,"out":2,"loop":true}',
+    '{"in":0,"out":0.000001,"loop":true}',
+    '{"in":0,"out":1,"loop":"false"}',
+])
+def test_invalid_saved_section_leaves_whole_take_available(desk, tmp_path, value):
+    source = saved_take(tmp_path, "Pulse")
+    desk.settings.setValue(section_key(source), value)
+    load_take(desk, source)
+    assert desk.lane.duration == 1 and desk.lane.section is None
+    assert not desk.timeline.loop.isChecked() and not desk.timeline.loop.isEnabled()
+    desk._play_pause()
+    desk.player.play.assert_called_once()
+
+
+def test_delete_forgets_only_a_successfully_trashed_take(desk, tmp_path, monkeypatch):
+    source = saved_take(tmp_path, "Pulse")
+    key = section_key(source)
+    load_take(desk, source)
+    desk.lane._select(.25, .75)
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Yes)
+    monkeypatch.setattr(QMessageBox, "warning", Mock())
+    trash = Mock(return_value=(False, ""))
+    monkeypatch.setattr(app.QFile, "moveToTrash", trash)
+    desk._delete(source)
+    assert desk.settings.contains(key)
+    trash.return_value = (True, "trash")
+    desk._delete(source)
+    assert not desk.settings.contains(key)
+
+
+@pytest.fixture
+def loop_sink(monkeypatch):
+    from fm1desk import loop
+
+    sink = Mock()
+    sink.bytesFree.return_value = 4800 * 4
+    sink.start.return_value.write.side_effect = len
+    sink.processedUSecs.return_value = 0
+    monkeypatch.setattr(loop, "QAudioSink", lambda *_: sink)
+    return sink
+
+
+def test_play_uses_saved_loop_before_waveform_finishes(desk, tmp_path, loop_sink):
+    source = saved_take(tmp_path, "Riff")
+    load_take(desk, source)
+    desk.lane._select(.25, .75)
+    desk.timeline.loop.click()
+    load_take(desk, saved_take(tmp_path, "Other"))
+    desk._pick_take(source, play=True)
+    assert desk._loop.position() == .25
+    desk.player.play.assert_not_called()
+    desk.lane._select(.1, .75)
+    wait_for_waveform(desk)
+    assert desk.lane.section == Section(.1, .75) and desk._loop is not None
+    loop_sink.reset.assert_not_called()
+
+
+def test_preview_waits_until_qt_can_seek_to_the_restored_in_marker(desk, tmp_path):
+    source = saved_take(tmp_path, "Pulse")
+    other = saved_take(tmp_path, "New")
+    load_take(desk, source)
+    desk.lane._select(.25, .75)
+    load_take(desk, other)
+    status = app.QMediaPlayer.MediaStatus
+    desk.player.mediaStatus.return_value = status.LoadingMedia
+    desk._pick_take(source, play=True)
+    wait_for_waveform(desk)
+    desk.player.play.assert_not_called()
+    desk.player.setPosition.reset_mock()
+    desk.player.mediaStatus.return_value = status.LoadedMedia
+    desk._media_status_changed(status.LoadedMedia)
+    desk.player.setPosition.assert_called_once_with(250)
+    desk.player.play.assert_called_once()
+
+    desk.player.mediaStatus.return_value = status.LoadingMedia
+    desk._play_pause()
+    load_take(desk, other)
+    desk.player.mediaStatus.return_value = status.LoadedMedia
+    desk._media_status_changed(status.LoadedMedia)
+    desk.player.play.assert_called_once()  # switching Takes cancelled the pending preview
 
 
 def test_drag_offers_wavs_as_local_files_even_after_a_folder_refresh(desk, tmp_path):
@@ -304,14 +460,8 @@ def test_section_mp3_has_only_the_marked_audio(desk, tmp_path, monkeypatch):
     assert max(samples[:1000]) > 5000 and max(samples[-1000:]) > 5000
 
 
-def test_loop_uses_the_transport_and_resets_with_the_section(desk, tmp_path, monkeypatch):
-    from fm1desk import loop
-
-    sink = Mock()
-    sink.bytesFree.return_value = 4800 * 4
-    sink.start.return_value.write.side_effect = len
-    sink.processedUSecs.return_value = 0
-    monkeypatch.setattr(loop, "QAudioSink", lambda *_: sink)
+def test_loop_uses_the_transport_and_resets_with_the_section(desk, tmp_path, loop_sink):
+    sink = loop_sink
     source = saved_take(tmp_path, "Pulse")
     desk.last_take = source
     desk._take_drawn(source, [0.5], 1, 120)
