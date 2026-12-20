@@ -108,16 +108,17 @@ and choose **Export MP3…**. Choose where to save it. The desk keeps recording 
    The **MP3…** button beside Extract Take exports just the section. **Export MP3…** above the
    Takes list still exports the whole Take.
 
-FM1 Desk automatically remembers **In**, **Out** and **Loop** for each Take on this computer,
-even after a rename or restart. Selecting a Take restores them without starting playback.
-Press **Clear** or **Esc** to forget the markers and turn off Loop for that Take.
-New Takes, including extracted sections, start with no markers and Loop off.
+FM1 Desk automatically remembers **BPM**, **Snap**, **In**, **Out** and **Loop** for each Take
+on this computer, even after a rename or restart. Selecting a Take restores them without
+starting playback. **Clear** or **Esc** removes the markers and turns off Loop, keeping your
+BPM and Snap settings. New Takes start with Snap and Loop off and no markers.
 
 The upper ruler counts bars and beats in 4/4 from the start of the Take. For example, **3.2**
-means bar 3, beat 2. The lower scale shows elapsed time. The ruler uses the saved MIDI tempo,
-or 120 BPM if unavailable. Edit **BPM** to adjust the grid without changing playback speed or
-the Synth. Enable **Snap** to place markers and the playhead on beats. Scroll over the waveform
-to zoom, use the scrollbar to move along the Take and click **Fit** to see it all again.
+means bar 3, beat 2. The lower scale shows elapsed time. Until you edit **BPM**, the ruler uses
+the Take's MIDI tempo or 120 BPM if unavailable. Editing BPM adjusts the grid without changing
+playback speed or the Synth. Enable **Snap** to place markers and the playhead on beats.
+Scroll over the waveform to zoom, use the scrollbar to move along the Take and click **Fit**
+to see it all again.
 
 ## Requirements
 

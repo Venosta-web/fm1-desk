@@ -4,7 +4,7 @@ import json
 import wave
 from pathlib import Path
 
-from PyQt6.QtCore import QSettings, Qt, pyqtSignal
+from PyQt6.QtCore import QSettings, QSignalBlocker, Qt, pyqtSignal
 from PyQt6.QtWidgets import (
     QApplication, QDoubleSpinBox, QHBoxLayout, QLabel, QPushButton, QScrollBar, QVBoxLayout, QWidget,
 )
@@ -24,12 +24,22 @@ def section_key(path: Path) -> str | None:
     return f"sections/{info.st_ino}-{info.st_mtime_ns}-{info.st_size}"
 
 
-def _saved_section(path: Path, value: str) -> tuple[float, Section, bool] | None:
-    """Validate the markers against the WAV header before starting playback."""
+def _saved_timeline(value: str) -> dict:
+    """Older entries only contain In, Out and Loop."""
     if not value:
-        return None
+        return {}
     try:
         data = json.loads(value)
+    except (TypeError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _saved_section(path: Path, data: dict) -> tuple[float, Section, bool] | None:
+    """Validate the markers against the WAV header before starting playback."""
+    if "in" not in data:
+        return None
+    try:
         start, end, loop = data["in"], data["out"], data["loop"]
         if type(start) not in (float, int) or type(end) not in (float, int) or not isinstance(loop, bool):
             return None
@@ -90,6 +100,7 @@ class TakeTimeline(QWidget):
         super().__init__()
         self._settings = settings
         self._section_key: str | None = None
+        self._custom_bpm: float | None = None
         self.wave = WaveformView()
         self._extracting = self._exporting = False
 
@@ -111,7 +122,7 @@ class TakeTimeline(QWidget):
         top.addWidget(self.tempo)
         top.addWidget(QLabel("4/4"))
         top.addSpacing(6)
-        self.snap = _button("Snap", "Snap markers and seeks to the nearest beat", self._snap_changed)
+        self.snap = _button("Snap", "Snap markers and seeks to the nearest beat", self._grid_edited)
         self.snap.setCheckable(True)
         top.addWidget(self.snap)
         self.loop = _button("Loop", "Repeat the marked section during playback (L)")
@@ -165,39 +176,72 @@ class TakeTimeline(QWidget):
         layout.addWidget(self.scroll)
         layout.addWidget(self.footer)
         self.wave.section_changed.connect(self._show_section)
-        self.wave.section_edited.connect(self._save_section)
-        self.loop.clicked.connect(self._save_section)
+        self.wave.section_edited.connect(self._save_timeline)
+        self.loop.clicked.connect(self._save_timeline)
         self.wave.view_changed.connect(self._show_view)
         self.wave.cursor_changed.connect(self._show_position)
         self._show_view()
         self._show_section()
 
+    def unload_take(self) -> None:
+        # A typed BPM may still be waiting for Enter or a focus change.
+        self.tempo.interpretText()
+        self._section_key = None
+
     def load_take(self, path: Path) -> None:
+        self.unload_take()
         # A double-click can start playback before the waveform worker finishes.
         self._section_key = section_key(path)
         value = self._settings.value(self._section_key, "") if self._section_key else ""
-        seconds, section, loop = _saved_section(path, value) or (0.0, None, False)
+        data = _saved_timeline(value)
+        bpm = data.get("bpm")
+        valid = type(bpm) in (float, int) and self.tempo.minimum() <= bpm <= self.tempo.maximum()
+        self._custom_bpm = bpm if valid else None
+        self.snap.setChecked(data.get("snap") is True)
+        self._set_tempo(self._custom_bpm or DEFAULT_BPM)
+        seconds, section, loop = _saved_section(path, data) or (0.0, None, False)
         self.wave.show_take([], path.name, seconds, section)
         self.loop.setChecked(loop)
 
-    def _save_section(self) -> None:
+    def _save_timeline(self) -> None:
         if self._section_key is None:
             return
+        data = {}
+        if self._custom_bpm is not None:
+            data["bpm"] = self._custom_bpm
+        if self.snap.isChecked():
+            data["snap"] = True
         section = self.wave.section
-        if section is None:
-            self._settings.remove(self._section_key)
-        else:
-            data = {"in": section.start, "out": section.end, "loop": self.loop.isChecked()}
+        if section is not None:
+            data.update({"in": section.start, "out": section.end, "loop": self.loop.isChecked()})
+        if data:
             self._settings.setValue(self._section_key, json.dumps(data))
+        else:
+            self._settings.remove(self._section_key)
+
+    def set_midi_tempo(self, bpm: float) -> None:
+        # A saved override or an edit during waveform loading takes precedence.
+        if self._custom_bpm is None and not self.tempo.lineEdit().isModified():
+            self._set_tempo(bpm)
+
+    def _set_tempo(self, bpm: float) -> None:
+        with QSignalBlocker(self.tempo):
+            self.tempo.setValue(bpm)
+        self._show_grid()
 
     def _tempo_changed(self, bpm: float) -> None:
-        self.wave.bpm = bpm
+        self._custom_bpm = bpm
+        self._grid_edited()
+
+    def _grid_edited(self) -> None:
+        self._show_grid()
+        self._save_timeline()
+
+    def _show_grid(self) -> None:
+        self.wave.bpm = self.tempo.value()
+        self.wave.snap = self.snap.isChecked()
         self._show_position(self.wave.cursor_time())
         self.wave.update()
-
-    def _snap_changed(self, on: bool) -> None:
-        self.wave.snap = on
-        self._show_position(self.wave.cursor_time())
 
     def _show_position(self, seconds: float) -> None:
         bar, beat = divmod(int(seconds * self.wave.bpm / 60 + 1e-9), 4)

@@ -477,6 +477,7 @@ class Window(QMainWindow):
             self._stop_playback()
             self.take = Take(takes_folder(), self.synth.rate, self.synth.channels)
             self.trail = PeakTrail(self.synth.channels, self.synth.rate // TRAIL_COLUMNS_PER_SECOND)
+            self.timeline.unload_take()
             self.lane.show_recording(self.trail.columns)
             self.take_name.setText(self.take.path.name)
             self.take_length.setText("recording…")
@@ -847,6 +848,7 @@ class Window(QMainWindow):
             self._stop_playback()
             self.player.setSource(QUrl())
             self.last_take = None
+            self.timeline.unload_take()
             self.lane.set_empty_text("No Take selected")
             self.lane.show_take([], "")
             self.take_name.setText("No Take selected")
@@ -886,7 +888,7 @@ class Window(QMainWindow):
     def _take_drawn(self, path: Path, columns: list[float], seconds: float, bpm: float) -> None:
         if path != self.last_take or self.take is not None:
             return
-        self.timeline.tempo.setValue(bpm)
+        self.timeline.set_midi_tempo(bpm)
         self.take_length.setText(_clock(seconds))
         self.lane.set_empty_text("Empty Take")
         if seconds and self.lane.duration == seconds:
@@ -1080,6 +1082,7 @@ class Window(QMainWindow):
                 return
             self._stop(self._export)
             self._export = None
+        self.timeline.unload_take()
         if self.take is not None:  # closing stops and saves the Take
             self._drain_midi()
             self.take.close()
