@@ -18,9 +18,10 @@ from pathlib import Path
 from datetime import datetime
 
 from PyQt6.QtCore import (
-    QFile, QFileSystemWatcher, QItemSelectionModel, QProcess, QSettings, Qt, QTimer, QUrl, pyqtSignal,
+    QFile, QFileSystemWatcher, QItemSelectionModel, QMimeData, QProcess, QSettings, Qt, QTimer, QUrl,
+    pyqtSignal,
 )
-from PyQt6.QtGui import QActionGroup, QCloseEvent, QDesktopServices, QKeySequence, QShortcut
+from PyQt6.QtGui import QActionGroup, QCloseEvent, QDesktopServices, QDrag, QKeySequence, QShortcut
 from PyQt6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PyQt6.QtWidgets import (
     QApplication, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
@@ -37,7 +38,10 @@ from .remote import Remote
 from .rewind import DEFAULT_MINUTES, WINDOW_CHOICES, Rewind, keep, rewind_folder
 from .smf import saved_bpm
 from .synth import SynthSource, detect_synth
-from .takes import RenameError, Section, Take, extract_section, list_takes, midi_path, rename_take, takes_folder
+from .takes import (
+    RenameError, Section, Take, drag_section_wav, extract_section, list_takes, midi_path, rename_take,
+    takes_folder,
+)
 from .timeline import TakeTimeline
 from .waveform import PeakTrail, channel_peaks, wav_columns
 from .widgets import STYLE, StereoMeter, TakeList, TimeDisplay, db_text
@@ -63,6 +67,7 @@ class Window(QMainWindow):
     # (path, columns, seconds, bpm) from the waveform worker thread
     take_drawn = pyqtSignal(object, object, float, float)
     extracted = pyqtSignal(object, object, str)  # source, new Take or None, error
+    drag_ready = pyqtSignal(object, object, str)  # marked section, cached WAV or None, error
     # (path or None, error text) from the Keep worker thread
     kept = pyqtSignal(object, str)
 
@@ -78,6 +83,7 @@ class Window(QMainWindow):
         self.last_take: Path | None = None
         self._export: Mp3Export | None = None
         self._extracting = False
+        self._preparing_drag = False
         self._levels = [0.0, 0.0]
         self.remote: Remote | None = None
         self.remote_event.connect(self._remote_event)
@@ -178,6 +184,8 @@ class Window(QMainWindow):
         self.lane.seek_requested.connect(self._seek)
         self.timeline.extract_requested.connect(self._extract_section)
         self.timeline.mp3_requested.connect(self._section_mp3)
+        self.timeline.drag_requested.connect(self._drag_section)
+        self.drag_ready.connect(self._drag_ready)
         self.extracted.connect(self._extracted)
         self.take_drawn.connect(self._take_drawn)
         self.meter = StereoMeter()
@@ -665,7 +673,46 @@ class Window(QMainWindow):
         menu.addAction("Show in folder", self._open_folder)
         menu.exec(self.take_list.viewport().mapToGlobal(pos))
 
-    # Extract the marked section ----------------------------------------------
+    # Share the marked section ------------------------------------------------
+
+    def _drag_section(self) -> None:
+        source, section = self.last_take, self.lane.section
+        if self._preparing_drag or self.take is not None or source is None or section is None:
+            return
+        self._preparing_drag = True
+        self.note.setText("Preparing the marked WAV… Keep holding the mouse button.")
+
+        def work() -> None:
+            try:
+                audio = drag_section_wav(source, section)
+            except Exception as e:
+                self.drag_ready.emit(section, None, str(e))
+            else:
+                self.drag_ready.emit(section, audio, "")
+
+        threading.Thread(target=work).start()
+
+    def _drag_ready(self, section: Section, audio: Path | None, error: str) -> None:
+        self._preparing_drag = False
+        if audio is None:
+            self.note.setText(f"Could not prepare the marked WAV. {error}")
+            return
+        # A long copy can outlive the gesture or a change of Take.
+        if self.lane.section is section and QApplication.mouseButtons() & Qt.MouseButton.LeftButton:
+            data = QMimeData()
+            data.setUrls([QUrl.fromLocalFile(str(audio))])
+            drag = QDrag(self.timeline)
+            drag.setMimeData(data)
+            drag.setPixmap(self.timeline.drag_handle.grab())
+            self.note.setText("Drop the marked WAV into another app.")
+            if drag.exec(Qt.DropAction.CopyAction) == Qt.DropAction.CopyAction:
+                self.note.setText("Shared the marked section as a WAV.")
+                return  # The receiving app may still need to read it.
+        self.note.setText("Section drag cancelled.")
+        try:
+            audio.unlink(missing_ok=True)
+        except OSError:
+            pass  # The cache will try again later.
 
     def _extract_section(self) -> None:
         source, section = self.last_take, self.lane.section
@@ -916,7 +963,7 @@ class Window(QMainWindow):
     # Shutdown ----------------------------------------------------------------
 
     def closeEvent(self, event: QCloseEvent) -> None:
-        if self._extracting:
+        if self._extracting or self._preparing_drag:
             self.note.setText("Please wait for the section to finish saving before closing.")
             event.ignore()
             return
