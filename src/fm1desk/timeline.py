@@ -10,12 +10,13 @@ from .waveform import time_text
 from .widgets import WaveformView
 
 
-def _button(text: str, tip: str, slot) -> QPushButton:
+def _button(text: str, tip: str, slot=None) -> QPushButton:
     button = QPushButton(text)
     button.setObjectName("small")
     button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
     button.setToolTip(tip)
-    button.clicked.connect(slot)
+    if slot is not None:
+        button.clicked.connect(slot)
     return button
 
 
@@ -79,6 +80,9 @@ class TakeTimeline(QWidget):
         self.snap = _button("Snap", "Snap markers and seeks to the nearest beat", self._snap_changed)
         self.snap.setCheckable(True)
         top.addWidget(self.snap)
+        self.loop = _button("Loop", "Repeat the marked section during playback (L)")
+        self.loop.setCheckable(True)
+        top.addWidget(self.loop)
         top.addStretch()
         self.position = QLabel()
         self.position.setStyleSheet("color: #a4afbe;")
@@ -172,6 +176,9 @@ class TakeTimeline(QWidget):
         self.mark_out.setText(f"Out   {time_text(section.end)}" if section else "Set Out")
         self.length.setText(f"Length  {time_text(section.duration)}" if section else "Drag to mark a section")
         self.clear.setEnabled(section is not None)
+        self.loop.setEnabled(section is not None)
+        if section is None:
+            self.loop.setChecked(False)
         self.drag_handle.setVisible(section is not None)
         self.extract.setText("Extracting…" if self._extracting else "Extract Take")
         self.extract.setEnabled(section is not None and not self._extracting)

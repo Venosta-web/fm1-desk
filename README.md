@@ -99,8 +99,11 @@ and choose **Export MP3…**. Choose where to save it. The desk keeps recording 
 1. Select a saved Take. Drag across its waveform or ruler to mark the section, then drag either
    **In** or **Out** marker to fine-tune it. You can also click to seek and press **I** or **O**
    to put a marker at the playhead.
-2. Press **Home** to return to In and **Space** to preview up to Out. **Clear** or **Esc**
-   removes the markers. Loading another Take also clears them.
+2. Press **Home** to return to In and **Space** to preview up to Out. Turn on **Loop** (**L**)
+   before or during playback to repeat the marked section. You can move the markers while
+   listening. **Space** pauses or resumes, and **Stop** returns to In with Loop still enabled.
+   Turn Loop off to finish the current pass. **Clear**, **Esc** or loading another Take
+   removes the markers and turns Loop off.
 3. **Extract Take** saves and opens a new WAV in the Takes folder, with the matching MIDI when
    present. The name ends in `-section` and gets a number if needed. The original stays intact.
    The **MP3…** button beside Extract Take exports just the section. **Export MP3…** above the
