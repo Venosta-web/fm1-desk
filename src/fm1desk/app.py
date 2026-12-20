@@ -16,17 +16,20 @@ from pathlib import Path
 
 from datetime import datetime
 
-from PyQt6.QtCore import QFile, QFileSystemWatcher, QProcess, QSettings, Qt, QTimer, QUrl, pyqtSignal
+from PyQt6.QtCore import (
+    QFile, QFileSystemWatcher, QItemSelectionModel, QProcess, QSettings, Qt, QTimer, QUrl, pyqtSignal,
+)
 from PyQt6.QtGui import QActionGroup, QCloseEvent, QDesktopServices, QKeySequence, QShortcut
 from PyQt6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PyQt6.QtWidgets import (
-    QApplication, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget,
+    QApplication, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
     QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPushButton, QVBoxLayout, QWidget,
 )
 
 from . import settings as synth_settings
 from .firmware import firmware_of
 from .link import LinkError, SynthLink
+from .mp3 import Mp3Export
 from .panel import Panel
 from .protocol import Info
 from .remote import Remote
@@ -34,7 +37,7 @@ from .rewind import DEFAULT_MINUTES, WINDOW_CHOICES, Rewind, keep, rewind_folder
 from .synth import SynthSource, detect_synth
 from .takes import RenameError, Take, list_takes, midi_path, rename_take, takes_folder
 from .waveform import PeakTrail, channel_peaks, wav_columns
-from .widgets import STYLE, StereoMeter, TimeDisplay, WaveformView, db_text
+from .widgets import STYLE, StereoMeter, TakeList, TimeDisplay, WaveformView, db_text
 
 PASSTHROUGH_LATENCY_MS = 10
 POLL_MS = 1500
@@ -69,6 +72,7 @@ class Window(QMainWindow):
         self.capture: QProcess | None = None
         self.loopback: QProcess | None = None
         self.last_take: Path | None = None
+        self._export: Mp3Export | None = None
         self._levels = [0.0, 0.0]
         self.remote: Remote | None = None
         self.remote_event.connect(self._remote_event)
@@ -191,11 +195,21 @@ class Window(QMainWindow):
         takes_title = QLabel("TAKES")
         takes_title.setObjectName("dim")
         takes_title.setStyleSheet("letter-spacing: 2px; font-weight: 600;")
-        self.take_list = QListWidget()
+        self.export_btn = QPushButton("Export MP3…")
+        self.export_btn.setObjectName("small")
+        self.export_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.export_btn.clicked.connect(self._export_clicked)
+        takes_header = QHBoxLayout()
+        takes_header.addWidget(takes_title)
+        takes_header.addStretch()
+        takes_header.addWidget(self.export_btn)
+        self.take_list = TakeList()
         self.take_list.setMinimumWidth(250)
         self.take_list.setMaximumWidth(300)
-        self.take_list.itemClicked.connect(lambda item: self._pick_take(item, play=False))
-        self.take_list.itemActivated.connect(lambda item: self._pick_take(item, play=True))
+        self.take_list.itemSelectionChanged.connect(self._show_export)
+        self._show_export()
+        self.take_list.itemClicked.connect(lambda: self._pick_take(self.take_list.selected_path(), play=False))
+        self.take_list.itemActivated.connect(lambda: self._pick_take(self.take_list.selected_path(), play=True))
         self.take_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.take_list.customContextMenuRequested.connect(self._take_menu)
         for key, slot in ((Qt.Key.Key_F2, self._rename_current), (Qt.Key.Key_Delete, self._delete_current)):
@@ -203,7 +217,7 @@ class Window(QMainWindow):
                       context=Qt.ShortcutContext.WidgetShortcut)
         browser = QVBoxLayout()
         browser.setSpacing(4)
-        browser.addWidget(takes_title)
+        browser.addLayout(takes_header)
         browser.addWidget(self.take_list, 1)
         lane_row = QHBoxLayout()
         lane_row.setSpacing(10)
@@ -586,19 +600,26 @@ class Window(QMainWindow):
         if folder.is_dir() and str(folder) not in self.watcher.directories():
             self.watcher.addPath(str(folder))
         recording = self.take.path if self.take is not None else None
+        # A directory change (even an MP3 export) can arrive midway through selecting Takes.
+        selected = {i.data(Qt.ItemDataRole.UserRole) for i in self.take_list.selectedItems()}
         self.take_list.clear()
         for t in list_takes(folder, skip=recording):
             when = datetime.fromtimestamp(t.modified).strftime("%d %b %H:%M")
             midi = "  ·  MIDI" if t.has_midi else ""
             item = QListWidgetItem(f"{t.path.stem}\n{_clock(t.seconds)}  ·  {when}{midi}")
             item.setData(Qt.ItemDataRole.UserRole, str(t.path))
-            item.setToolTip(str(t.path))
+            item.setToolTip(
+                f"{t.path}\nDrag to copy the WAV into another app. Ctrl or Shift selects more Takes."
+            )
             self.take_list.addItem(item)
+            if str(t.path) in selected:
+                self.take_list.setCurrentItem(item, QItemSelectionModel.SelectionFlag.Select)
         if not self.take_list.count():
             empty = QListWidgetItem("No Takes yet")
             empty.setFlags(Qt.ItemFlag.NoItemFlags)
             self.take_list.addItem(empty)
-        self._select_in_list()
+        if not self.take_list.selectedItems():
+            self._select_in_list()
 
     def _select_in_list(self) -> None:
         for i in range(self.take_list.count()):
@@ -608,40 +629,87 @@ class Window(QMainWindow):
                 return
         self.take_list.clearSelection()
 
-    def _pick_take(self, item: QListWidgetItem, play: bool) -> None:
-        path = item.data(Qt.ItemDataRole.UserRole)
-        if not path or self.take is not None:
+    def _pick_take(self, path: Path | None, play: bool) -> None:
+        if path is None or self.take is not None:
             return
-        if Path(path) != self.last_take:
-            self._load_take(Path(path))
+        if path != self.last_take:
+            self._load_take(path)
         if play:
             self.player.setPosition(0)
             self.player.play()
 
     def _take_menu(self, pos) -> None:
         item = self.take_list.itemAt(pos)
-        path = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
-        if not path:
+        if item is None or not item.data(Qt.ItemDataRole.UserRole):
             return
+        path = Path(item.data(Qt.ItemDataRole.UserRole))
         menu = QMenu(self)
-        menu.addAction("Play", lambda: self._pick_take(item, play=True))
-        menu.addAction("Rename…  (F2)", lambda: self._rename(Path(path)))
-        menu.addAction("Delete…  (Del)", lambda: self._delete(Path(path)))
+        menu.addAction("Play", lambda: self._pick_take(path, play=True))
+        export = menu.addAction("Export MP3…", lambda: self._export_mp3(path))
+        export.setEnabled(self._export is None)
+        menu.addAction("Rename…  (F2)", lambda: self._rename(path))
+        menu.addAction("Delete…  (Del)", lambda: self._delete(path))
         menu.addSeparator()
         menu.addAction("Show in folder", self._open_folder)
         menu.exec(self.take_list.viewport().mapToGlobal(pos))
 
-    def _current_path(self) -> Path | None:
-        item = self.take_list.currentItem()
-        path = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
-        return Path(path) if path else None
+    # MP3 export --------------------------------------------------------------
+
+    def _show_export(self) -> None:
+        busy = self._export is not None
+        self.export_btn.setEnabled(busy or self.take_list.selected_path() is not None)
+        self.export_btn.setText("Cancel export" if busy else "Export MP3…")
+        self.export_btn.setToolTip(
+            "Stop exporting and discard the unfinished MP3" if busy else
+            "Select one Take to save its audio as an MP3"
+        )
+
+    def _export_clicked(self) -> None:
+        if self._export is not None:
+            self._stop(self._export)
+            self._export_done("MP3 export cancelled.")
+        elif (path := self.take_list.selected_path()) is not None:
+            self._export_mp3(path)
+
+    def _export_mp3(self, path: Path) -> None:
+        if self._export is not None:
+            return
+        name, _ = QFileDialog.getSaveFileName(
+            self, "Export MP3", str(path.with_suffix(".mp3")), "MP3 audio (*.mp3)",
+            options=QFileDialog.Option.DontConfirmOverwrite,
+        )
+        if not name:
+            return
+        # Confirm the actual output name, including any extension we added.
+        target = Path(name if name.lower().endswith(".mp3") else name + ".mp3")
+        overwrite = target.exists()
+        if overwrite and QMessageBox.question(
+            self, "Export MP3", f"{target.name} already exists. Replace it?",
+            defaultButton=QMessageBox.StandardButton.No,
+        ) != QMessageBox.StandardButton.Yes:
+            return
+        self._export = Mp3Export(path, target, overwrite=overwrite)
+        self._export.completed.connect(self._export_done)
+        self.note.setText(f"Exporting {path.name} to {target.name}…")
+        self._show_export()
+        self._export.encode()
+
+    def _export_done(self, error: str) -> None:
+        assert self._export is not None
+        target = self._export.target
+        self._export.deleteLater()
+        self._export = None
+        self._show_export()
+        self.note.setText(error or f"Exported {target}.")
+
+    # Rename and delete -------------------------------------------------------
 
     def _rename_current(self) -> None:
-        if (path := self._current_path()) is not None:
+        if (path := self.take_list.selected_path()) is not None:
             self._rename(path)
 
     def _delete_current(self) -> None:
-        if (path := self._current_path()) is not None:
+        if (path := self.take_list.selected_path()) is not None:
             self._delete(path)
 
     def _rename(self, path: Path) -> None:
@@ -788,6 +856,16 @@ class Window(QMainWindow):
     # Shutdown ----------------------------------------------------------------
 
     def closeEvent(self, event: QCloseEvent) -> None:
+        if self._export is not None:
+            answer = QMessageBox.question(
+                self, "Export MP3", "An MP3 is still exporting. Cancel the export and quit?",
+                defaultButton=QMessageBox.StandardButton.No,
+            )
+            if self._export is not None and answer != QMessageBox.StandardButton.Yes:
+                event.ignore()
+                return
+            self._stop(self._export)
+            self._export = None
         if self.take is not None:  # closing stops and saves the Take
             self._drain_midi()
             self.take.close()
