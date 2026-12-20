@@ -4,17 +4,20 @@ from pathlib import Path
 
 from PyQt6.QtCore import QProcess, QTemporaryFile, pyqtSignal
 
+from .takes import Section
+
 
 class Mp3Export(QProcess):
     """One FFmpeg run. Only publish the file once encoding has succeeded."""
 
     completed = pyqtSignal(str)  # empty on success, otherwise a problem to show
 
-    def __init__(self, source: Path, target: Path, *, overwrite: bool) -> None:
+    def __init__(self, source: Path, target: Path, *, overwrite: bool, section: Section | None = None) -> None:
         super().__init__()
         self.source = source
         self.target = target
         self._overwrite = overwrite
+        self._section = section
         self._temp = QTemporaryFile(str(target.parent / ".fm1-XXXXXX.mp3"), self)
         self.errorOccurred.connect(self._error)
         self.finished.connect(self._finished)
@@ -25,10 +28,13 @@ class Mp3Export(QProcess):
             return
         filename = self._temp.fileName()
         self._temp.close()
+        trim = []
+        if self._section is not None:
+            trim = ["-ss", f"{self._section.start:.9f}", "-t", f"{self._section.duration:.9f}"]
         # -y applies only to our empty temporary file, never to the user's destination.
         self.start("ffmpeg", [
             "-nostdin", "-v", "error", "-xerror", "-abort_on", "empty_output",
-            "-i", str(self.source), "-map", "0:a:0", "-c:a", "libmp3lame",
+            *trim, "-i", str(self.source), "-map", "0:a:0", "-c:a", "libmp3lame",
             "-q:a", "2", "-y", filename,
         ])
 

@@ -28,6 +28,8 @@ def desk(tmp_path, monkeypatch):
     monkeypatch.setattr(app, "QAudioOutput", Mock())
     monkeypatch.setattr(app, "QMediaPlayer", Mock())
     window = app.Window()
+    window.player.duration.return_value = 0
+    window.player.position.return_value = 0
     window._meter_timer.stop()
     yield window
     if window._export is not None:
@@ -142,3 +144,100 @@ def test_cancel_discards_unfinished_output(desk, tmp_path, monkeypatch):
     assert desk._export is None and desk.export_btn.isEnabled()
     QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     assert not target.exists() and not list(tmp_path.glob(".fm1-*"))
+
+
+def test_drag_markers_snap_resize_zoom_and_clear(desk):
+    from PyQt6.QtCore import QPoint, Qt
+    from PyQt6.QtTest import QTest
+    from fm1desk.takes import Section
+
+    lane = desk.lane
+    lane.show_take([0.3] * 100, "test.wav", 10)
+    lane.resize(1001, 200)
+    seeks = []
+    lane.seek_requested.connect(seeks.append)
+
+    def drag(x1, x2):
+        QTest.mousePress(lane, Qt.MouseButton.LeftButton, pos=QPoint(x1, 75))
+        QTest.mouseMove(lane, QPoint(x2, 75))
+        QTest.mouseRelease(lane, Qt.MouseButton.LeftButton, pos=QPoint(x2, 75))
+
+    QTest.mouseClick(lane, Qt.MouseButton.LeftButton, pos=QPoint(400, 75))
+    assert seeks == [0.4] and lane.section is None
+    desk.timeline.snap.click()
+    desk.timeline.tempo.setValue(60)
+    drag(684, 236)
+    assert lane.section == Section(2, 7)
+    drag(200, 320)
+    assert lane.section == Section(3, 7)
+    assert seeks == [0.4] and desk.timeline.extract.isEnabled()
+    desk.timeline.plus.click()
+    assert lane.start == 2.5 and lane.span == 5
+    drag(900, 692)
+    assert lane.section == Section(3, 6)
+    desk.timeline.fit.click()
+    assert lane.section == Section(3, 6) and lane.span == 10
+    desk.timeline.clear.click()
+    assert lane.section is None and not desk.timeline.extract.isEnabled()
+    lane.show_recording([0.5])
+    drag(100, 800)
+    assert lane.section is None and seeks == [0.4]
+
+
+def test_mark_at_playhead_preview_and_extract_new_take(desk, tmp_path, monkeypatch):
+    from PyQt6.QtTest import QSignalSpy
+    from fm1desk.takes import Section, list_takes
+
+    source = saved_take(tmp_path, "Riff")
+    desk.last_take = source
+    desk._take_drawn(source, [0.5], 1, 100)
+    assert desk.lane.bpm == 100
+    desk.lane.set_position(0.25)
+    desk.timeline.mark_in.click()
+    desk.lane.set_position(0.75)
+    desk.timeline.mark_out.click()
+    assert desk.lane.section == Section(0.25, 0.75)
+    desk.player.position.return_value = 0
+    desk._play_pause()
+    desk.player.setPosition.assert_called_with(250)
+    desk.player.play.assert_called_once()
+    desk.player.duration.return_value = 1000
+    desk.player.playbackState.return_value = app.QMediaPlayer.PlaybackState.PlayingState
+    desk._position_changed(750)
+    desk.player.pause.assert_called_once()
+
+    load = Mock()
+    monkeypatch.setattr(desk, "_load_take", load)
+    finished = QSignalSpy(desk.extracted)
+    desk.timeline.extract.click()
+    assert finished.wait(5000)
+    target = finished[0][1]
+    load.assert_called_once_with(target)
+    assert {t.path: t.seconds for t in list_takes(tmp_path)} == {source: 1.0, target: 0.5}
+    assert midi_path(target).exists()
+    desk.lane.show_take([], "")
+    assert desk.lane.section is None and not desk.timeline.mp3.isEnabled()
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs FFmpeg")
+def test_section_mp3_has_only_the_marked_audio(desk, tmp_path, monkeypatch):
+    import array
+
+    take = Take(tmp_path, 48000, 1)
+    take.write(bytes(24000) + array.array("h", [8000, 0, -8000, 0] * 6000).tobytes() + bytes(24000))
+    source = take.close()
+    desk.last_take = source
+    desk._take_drawn(source, [0.5], 1, 120)
+    desk.lane.set_position(0.25)
+    desk.timeline.mark_in.click()
+    desk.lane.set_position(0.75)
+    desk.timeline.mark_out.click()
+    target = tmp_path / "section.mp3"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **kw: (str(target), ""))
+    desk.timeline.mp3.click()
+    assert desk._export.waitForFinished(10000)
+    samples = array.array("h", subprocess.check_output([
+        "ffmpeg", "-v", "error", "-i", str(target), "-f", "s16le", "-",
+    ]))
+    assert len(samples) == 24000
+    assert max(samples[:1000]) > 5000 and max(samples[-1000:]) > 5000

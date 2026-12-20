@@ -16,8 +16,11 @@ Playing the Synth audio live through the computer's default output. On by defaul
 _Avoid_: loopback, monitoring
 
 **Take**:
-One saved recording of the Synth audio, with the Synth MIDI from the same span when there was any, named by its start time. A Take is made either from Record to Stop or by Keep.
+One saved recording of the Synth audio, with the Synth MIDI from the same span when there was any. Record and Keep name Takes by start time. Extract Take names a new Take after its source.
 _Avoid_: recording session, clip
+
+**Section**:
+The part of a saved Take between its In and Out markers. Extract Take saves the Section as a separate Take and leaves the original intact.
 
 **Synth MIDI**:
 The MIDI the Synth sends to the computer: what its keys, knobs and sequencer play. MIDI clock and active sensing are timing filler, not Synth MIDI a Take keeps.

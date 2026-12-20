@@ -47,8 +47,8 @@ class PeakTrail:
         self._pending = data[whole:]
 
 
-def wav_columns(path: Path, columns: int = 1600) -> tuple[list[float], float]:
-    """A WAV file's waveform as `columns` peaks (0..1), and its length in seconds."""
+def wav_columns(path: Path, columns: int | None = None) -> tuple[list[float], float]:
+    """Keep enough peaks for zooming into a long Take, or request a fixed column count."""
     with wave.open(str(path)) as wav:
         if wav.getsampwidth() != 2:
             raise ValueError("only 16-bit WAV files are drawn")
@@ -57,8 +57,46 @@ def wav_columns(path: Path, columns: int = 1600) -> tuple[list[float], float]:
         seconds = frames / wav.getframerate()
         if frames == 0:
             return [], seconds
+        if columns is None:
+            columns = max(1600, math.ceil(seconds * 100))
         per_column = max(1, math.ceil(frames / columns))
         peaks = []
         while chunk := wav.readframes(per_column):
             peaks.append(_peak(array.array("h", chunk)))
     return peaks, seconds
+
+
+def beat_ticks(start: float, span: float, width: int, bpm: float):
+    """Visible 4/4 grid lines as (seconds, downbeat, optional bar.beat label)."""
+    beat = 60 / bpm
+    pixels = width * beat / span
+    step = 1 if pixels >= 10 else 4
+    while step * pixels < 10:
+        step *= 2
+    label_step = 1 if pixels >= 52 else 4
+    while label_step * pixels < 52:
+        label_step *= 2
+    first = math.ceil(start / (beat * step) - 1e-9) * step
+    last = math.floor((start + span) / beat + 1e-9)
+    for i in range(first, last + 1, step):
+        label = f"{i // 4 + 1}.{i % 4 + 1}" if i % label_step == 0 else ""
+        yield i * beat, i % 4 == 0, label
+
+
+def time_ticks(start: float, span: float, width: int):
+    """Space time labels at whole multiples of 1, 2 or 5 in the current decade."""
+    desired = max(1, 82 * span * 1000 / width)
+    unit = 10 ** math.floor(math.log10(desired))
+    step = next(n * unit for n in (1, 2, 5, 10) if n * unit >= desired)
+    first = math.ceil(start * 1000 / step)
+    for i in range(first, math.ceil((start + span) * 1000 / step)):
+        t = i * step / 1000
+        label = time_text(t)
+        if step >= 1000:
+            label = label.split(".")[0]
+        yield t, label
+
+
+def time_text(seconds: float) -> str:
+    minutes, millis = divmod(round(seconds * 1000), 60000)
+    return f"{minutes}:{millis // 1000:02d}.{millis % 1000:03d}"

@@ -12,6 +12,7 @@ import signal
 import sys
 import threading
 import time
+import wave
 from pathlib import Path
 
 from datetime import datetime
@@ -34,10 +35,12 @@ from .panel import Panel
 from .protocol import Info
 from .remote import Remote
 from .rewind import DEFAULT_MINUTES, WINDOW_CHOICES, Rewind, keep, rewind_folder
+from .smf import saved_bpm
 from .synth import SynthSource, detect_synth
-from .takes import RenameError, Take, list_takes, midi_path, rename_take, takes_folder
+from .takes import RenameError, Section, Take, extract_section, list_takes, midi_path, rename_take, takes_folder
+from .timeline import TakeTimeline
 from .waveform import PeakTrail, channel_peaks, wav_columns
-from .widgets import STYLE, StereoMeter, TakeList, TimeDisplay, WaveformView, db_text
+from .widgets import STYLE, StereoMeter, TakeList, TimeDisplay, db_text
 
 PASSTHROUGH_LATENCY_MS = 10
 POLL_MS = 1500
@@ -57,8 +60,9 @@ PC_ONLY_TIP = (
 class Window(QMainWindow):
     # (event, payload) from the Remote's threads: see remote.py
     remote_event = pyqtSignal(str, object)
-    # (path, columns, seconds) from the waveform worker thread
-    take_drawn = pyqtSignal(object, object, float)
+    # (path, columns, seconds, bpm) from the waveform worker thread
+    take_drawn = pyqtSignal(object, object, float, float)
+    extracted = pyqtSignal(object, object, str)  # source, new Take or None, error
     # (path or None, error text) from the Keep worker thread
     kept = pyqtSignal(object, str)
 
@@ -73,6 +77,7 @@ class Window(QMainWindow):
         self.loopback: QProcess | None = None
         self.last_take: Path | None = None
         self._export: Mp3Export | None = None
+        self._extracting = False
         self._levels = [0.0, 0.0]
         self.remote: Remote | None = None
         self.remote_event.connect(self._remote_event)
@@ -168,8 +173,12 @@ class Window(QMainWindow):
         transport.addWidget(open_btn)
 
         # Take lane and meter.
-        self.lane = WaveformView()
+        self.timeline = TakeTimeline()
+        self.lane = self.timeline.wave
         self.lane.seek_requested.connect(self._seek)
+        self.timeline.extract_requested.connect(self._extract_section)
+        self.timeline.mp3_requested.connect(self._section_mp3)
+        self.extracted.connect(self._extracted)
         self.take_drawn.connect(self._take_drawn)
         self.meter = StereoMeter()
         self.meter_db = QLabel("–∞ dB")
@@ -222,7 +231,7 @@ class Window(QMainWindow):
         lane_row = QHBoxLayout()
         lane_row.setSpacing(10)
         lane_row.addLayout(browser)
-        lane_row.addWidget(self.lane, 1)
+        lane_row.addWidget(self.timeline, 1)
         self.watcher = QFileSystemWatcher(self)
         self.watcher.directoryChanged.connect(lambda *_: self._list_soon.start())
         self._list_soon = QTimer(self, singleShot=True, interval=400, timeout=self._fill_take_list)
@@ -246,6 +255,9 @@ class Window(QMainWindow):
         QShortcut(QKeySequence(Qt.Key.Key_R), self, activated=self._record_shortcut)
         QShortcut(QKeySequence(Qt.Key.Key_Home), self, activated=self._to_start)
         QShortcut(QKeySequence(Qt.Key.Key_K), self, activated=self._keep_clicked)
+        QShortcut(QKeySequence(Qt.Key.Key_I), self, activated=lambda: self.lane.set_marker(True))
+        QShortcut(QKeySequence(Qt.Key.Key_O), self, activated=lambda: self.lane.set_marker(False))
+        QShortcut(QKeySequence(Qt.Key.Key_Escape), self, activated=self.lane.clear_section)
 
         self._poll = QTimer(self, interval=POLL_MS, timeout=self._check_synth)
         self._poll.start()
@@ -635,7 +647,7 @@ class Window(QMainWindow):
         if path != self.last_take:
             self._load_take(path)
         if play:
-            self.player.setPosition(0)
+            self._to_start()
             self.player.play()
 
     def _take_menu(self, pos) -> None:
@@ -653,10 +665,43 @@ class Window(QMainWindow):
         menu.addAction("Show in folder", self._open_folder)
         menu.exec(self.take_list.viewport().mapToGlobal(pos))
 
+    # Extract the marked section ----------------------------------------------
+
+    def _extract_section(self) -> None:
+        source, section = self.last_take, self.lane.section
+        if self._extracting or self.take is not None or source is None or section is None:
+            return
+        bpm = self.lane.bpm
+        self._extracting = True
+        self.timeline.set_busy(True, self._export is not None)
+        self.note.setText(f"Extracting a section of {source.name}…")
+
+        def work() -> None:
+            try:
+                path = extract_section(source, section, bpm)
+            except Exception as e:
+                self.extracted.emit(source, None, str(e) or "Could not read the Take's MIDI.")
+            else:
+                self.extracted.emit(source, path, "")
+
+        threading.Thread(target=work).start()
+
+    def _extracted(self, source: Path, path: Path | None, error: str) -> None:
+        self._extracting = False
+        self.timeline.set_busy(False, self._export is not None)
+        if path is None:
+            self.note.setText(f"Could not extract the section. {error}")
+            return
+        self.note.setText(f"Saved the section as {path.name}.")
+        self._fill_take_list()
+        if self.take is None and self.last_take == source:
+            self._load_take(path)
+
     # MP3 export --------------------------------------------------------------
 
     def _show_export(self) -> None:
         busy = self._export is not None
+        self.timeline.set_busy(self._extracting, busy)
         self.export_btn.setEnabled(busy or self.take_list.selected_path() is not None)
         self.export_btn.setText("Cancel export" if busy else "Export MP3…")
         self.export_btn.setToolTip(
@@ -671,11 +716,18 @@ class Window(QMainWindow):
         elif (path := self.take_list.selected_path()) is not None:
             self._export_mp3(path)
 
-    def _export_mp3(self, path: Path) -> None:
+    def _section_mp3(self) -> None:
+        if self.take is None and self.last_take is not None and self.lane.section is not None:
+            self._export_mp3(self.last_take, self.lane.section)
+
+    def _export_mp3(self, path: Path, section: Section | None = None) -> None:
         if self._export is not None:
             return
+        suggested = path.with_suffix(".mp3")
+        if section:
+            suggested = suggested.with_stem(f"{path.stem}-section")
         name, _ = QFileDialog.getSaveFileName(
-            self, "Export MP3", str(path.with_suffix(".mp3")), "MP3 audio (*.mp3)",
+            self, "Export section as MP3" if section else "Export MP3", str(suggested), "MP3 audio (*.mp3)",
             options=QFileDialog.Option.DontConfirmOverwrite,
         )
         if not name:
@@ -688,7 +740,7 @@ class Window(QMainWindow):
             defaultButton=QMessageBox.StandardButton.No,
         ) != QMessageBox.StandardButton.Yes:
             return
-        self._export = Mp3Export(path, target, overwrite=overwrite)
+        self._export = Mp3Export(path, target, overwrite=overwrite, section=section)
         self._export.completed.connect(self._export_done)
         self.note.setText(f"Exporting {path.name} to {target.name}…")
         self._show_export()
@@ -766,20 +818,20 @@ class Window(QMainWindow):
         def work() -> None:
             try:
                 columns, seconds = wav_columns(path)
-            except (OSError, ValueError, EOFError):
+            except (OSError, ValueError, EOFError, wave.Error):
                 columns, seconds = [], 0.0
-            self.take_drawn.emit(path, columns, seconds)
+            self.take_drawn.emit(path, columns, seconds, saved_bpm(midi_path(path)))
 
         threading.Thread(target=work, daemon=True).start()
         self._refresh()
 
-    def _take_drawn(self, path: Path, columns: list[float], seconds: float) -> None:
+    def _take_drawn(self, path: Path, columns: list[float], seconds: float, bpm: float) -> None:
         if path != self.last_take or self.take is not None:
             return
-        self._take_seconds = seconds
+        self.timeline.tempo.setValue(bpm)
         self.take_length.setText(_clock(seconds))
         self.lane.set_empty_text("Empty Take")
-        self.lane.show_take(columns, path.name)
+        self.lane.show_take(columns, path.name, seconds)
 
     def _play_pause(self) -> None:
         if self.take is not None or self.last_take is None:
@@ -787,6 +839,9 @@ class Window(QMainWindow):
         if self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
             self.player.pause()
         else:
+            section = self.lane.section
+            if section and not section.start <= self.player.position() / 1000 < section.end:
+                self._to_start()
             self.player.play()
 
     def _stop_clicked(self) -> None:
@@ -796,11 +851,11 @@ class Window(QMainWindow):
             self._refresh()
         else:
             self.player.stop()
-            self.player.setPosition(0)
+            self._to_start()
 
     def _to_start(self) -> None:
         if self.take is None:
-            self.player.setPosition(0)
+            self.player.setPosition(round(self.lane.section.start * 1000) if self.lane.section else 0)
 
     def _seek(self, fraction: float) -> None:
         duration = self.player.duration()
@@ -811,6 +866,11 @@ class Window(QMainWindow):
         duration = self.player.duration()
         if duration > 0 and self.take is None:
             self.lane.set_position(ms / duration)
+            section = self.lane.section
+            if (section and ms >= section.end * 1000
+                    and self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState):
+                self.player.pause()
+                self._to_start()
 
     def _open_folder(self) -> None:
         folder = takes_folder()
@@ -856,6 +916,10 @@ class Window(QMainWindow):
     # Shutdown ----------------------------------------------------------------
 
     def closeEvent(self, event: QCloseEvent) -> None:
+        if self._extracting:
+            self.note.setText("Please wait for the section to finish saving before closing.")
+            event.ignore()
+            return
         if self._export is not None:
             answer = QMessageBox.question(
                 self, "Export MP3", "An MP3 is still exporting. Cancel the export and quit?",

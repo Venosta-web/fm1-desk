@@ -8,6 +8,7 @@ computer over USB. FM1 Desk lets you:
 - **Record Takes**: save WAV files at the synth's own sample rate in `~/Music/FM1/`, with what
   the synth played over MIDI beside them as a `.mid`
 - Drag Takes into other apps or **Export MP3** to share a smaller audio file
+- Mark a section on the waveform and save it as a new Take or an MP3
 - **Keep**: the app always holds the last 15 minutes of the synth's audio and MIDI (the
   **Rewind**), even when Record is off. Press **Keep** (or **K**) to save them as a Take
 - **PC only**: hear the synth on the computer while its own speaker stays quiet
@@ -83,6 +84,24 @@ Use **Ctrl-click** to select several Takes or **Shift-click** to select a range,
 To make an MP3, select one Take and click **Export MP3…** above the list, or right-click the Take
 and choose **Export MP3…**. Choose where to save it. The desk keeps recording while it exports.
 **Cancel export** discards the unfinished MP3. The original WAV and any MIDI file stay in place.
+
+## Extract a section of a Take
+
+1. Select a saved Take. Drag across its waveform or ruler to mark the section, then drag either
+   **In** or **Out** marker to fine-tune it. You can also click to seek and press **I** or **O**
+   to put a marker at the playhead.
+2. Press **Home** to return to In and **Space** to preview up to Out. **Clear** or **Esc**
+   removes the markers. Loading another Take also clears them.
+3. **Extract Take** saves and opens a new WAV in the Takes folder, with the matching MIDI when
+   present. The name ends in `-section` and gets a number if needed. The original stays intact.
+   The **MP3…** button beside Extract Take exports just the section. **Export MP3…** above the
+   Takes list still exports the whole Take.
+
+The upper ruler counts bars and beats in 4/4 from the start of the Take. For example, **3.2**
+means bar 3, beat 2. The lower scale shows elapsed time. The ruler uses the saved MIDI tempo,
+or 120 BPM if unavailable. Edit **BPM** to adjust the grid without changing playback speed or
+the Synth. Enable **Snap** to place markers and the playhead on beats. Scroll over the waveform
+to zoom, use the scrollbar to move along the Take and click **Fit** to see it all again.
 
 ## Requirements
 
