@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import array
 import math
+import os
 import subprocess
 import tempfile
 import time
@@ -126,31 +127,59 @@ class Section:
         return self.end - self.start
 
 
+def _copy_section(path: Path, section: Section, audio: Path) -> Section:
+    """Stream the marked frames into a WAV and return their exact times for MIDI."""
+    with wave.open(str(path), "rb") as source:
+        rate = source.getframerate()
+        first, stop = round(section.start * rate), round(section.end * rate)
+        if not first < stop <= source.getnframes():
+            raise ValueError("Choose a section within the Take.")
+        source.setpos(first)
+        with wave.open(str(audio), "wb") as out:
+            out.setparams(source.getparams())
+            out.setnframes(stop - first)
+            left = stop - first
+            while left:
+                count = min(left, 65536)
+                chunk = source.readframes(count)
+                if len(chunk) != count * source.getsampwidth() * source.getnchannels():
+                    raise ValueError("The Take ended before the Out marker.")
+                out.writeframesraw(chunk)
+                left -= count
+    return Section(first / rate, stop / rate)
+
+
+def drag_section_wav(path: Path, section: Section) -> Path:
+    """Make an audio-only drop file. Consumers may open the URL well after the drop."""
+    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+    folder = cache / "fm1-desk" / "sections"
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    cutoff = time.time() - 7 * 86400
+    for old in folder.glob("*-section-????????.wav"):
+        try:
+            if old.stat().st_mtime < cutoff:
+                old.unlink()
+        except OSError:
+            pass  # A busy cache entry need not prevent another drag.
+    with tempfile.NamedTemporaryFile(dir=folder, prefix=f"{path.stem}-section-",
+                                     suffix=".wav", delete=False) as temp:
+        audio = Path(temp.name)
+    try:
+        _copy_section(path, section, audio)
+    except Exception:
+        audio.unlink(missing_ok=True)
+        raise
+    return audio
+
+
 def extract_section(path: Path, section: Section, bpm: float) -> Path:
     """Make a new Take without loading the whole recording or exposing a partial WAV."""
     with tempfile.TemporaryDirectory(dir=path.parent, prefix=".fm1-") as work:
         audio = Path(work) / "section.wav"
-        with wave.open(str(path), "rb") as source:
-            rate = source.getframerate()
-            first, stop = round(section.start * rate), round(section.end * rate)
-            if not first < stop <= source.getnframes():
-                raise ValueError("Choose a section within the Take.")
-            source.setpos(first)
-            with wave.open(str(audio), "wb") as out:
-                out.setparams(source.getparams())
-                out.setnframes(stop - first)
-                left = stop - first
-                while left:
-                    count = min(left, 65536)
-                    chunk = source.readframes(count)
-                    if len(chunk) != count * source.getsampwidth() * source.getnchannels():
-                        raise ValueError("The Take ended before the Out marker.")
-                    out.writeframesraw(chunk)
-                    left -= count
-
+        bounds = _copy_section(path, section, audio)
         midi = midi_path(path)
         if midi.exists():
-            data = midi_section(midi, first / rate, stop / rate, bpm)
+            data = midi_section(midi, bounds.start, bounds.end, bpm)
             if data:
                 midi_path(audio).write_bytes(data)
 

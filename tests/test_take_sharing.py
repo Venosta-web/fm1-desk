@@ -1,16 +1,18 @@
 import os
 import shutil
 import subprocess
+from pathlib import Path
 from unittest.mock import Mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PyQt6.QtCore import QEvent, QSettings
+from PyQt6.QtCore import QEvent, QPoint, QSettings, Qt
+from PyQt6.QtTest import QSignalSpy, QTest
 from PyQt6.QtWidgets import QApplication, QFileDialog, QMessageBox
 
 from fm1desk import app
-from fm1desk.takes import Take, midi_path, rename_take
+from fm1desk.takes import Section, Take, midi_path, rename_take
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -147,10 +149,6 @@ def test_cancel_discards_unfinished_output(desk, tmp_path, monkeypatch):
 
 
 def test_drag_markers_snap_resize_zoom_and_clear(desk):
-    from PyQt6.QtCore import QPoint, Qt
-    from PyQt6.QtTest import QTest
-    from fm1desk.takes import Section
-
     lane = desk.lane
     lane.show_take([0.3] * 100, "test.wav", 10)
     lane.resize(1001, 200)
@@ -184,9 +182,72 @@ def test_drag_markers_snap_resize_zoom_and_clear(desk):
     assert lane.section is None and seeks == [0.4]
 
 
+@pytest.mark.parametrize("use_handle", [False, True])
+def test_drag_marked_audio_shares_one_wav_and_preserves_markers(desk, tmp_path, monkeypatch, use_handle):
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    drag = Mock()
+    drag.exec.return_value = Qt.DropAction.CopyAction
+    monkeypatch.setattr(app, "QDrag", lambda _: drag)
+    source = saved_take(tmp_path, "Riff #1")
+    desk.last_take = source
+    desk._take_drawn(source, [0.5], 1, 120)
+    lane = desk.lane
+    lane.resize(1001, 200)
+    lane.set_position(0.25)
+    lane.set_marker(True)
+    lane.set_position(0.75)
+    lane.set_marker(False)
+    ready = QSignalSpy(desk.drag_ready)
+    widget = desk.timeline.drag_handle if use_handle else lane
+    start = widget.rect().center()
+    finish = start + QPoint(0, QApplication.startDragDistance() + 2)
+    QTest.mousePress(widget, Qt.MouseButton.LeftButton, pos=start)
+    try:
+        QTest.mouseMove(widget, finish)
+        assert ready or ready.wait(5000)
+    finally:
+        QTest.mouseRelease(widget, Qt.MouseButton.LeftButton, pos=finish)
+    drag.exec.assert_called_once_with(Qt.DropAction.CopyAction)
+    data = drag.setMimeData.call_args.args[0]
+    assert data.hasFormat("text/uri-list") and len(data.urls()) == 1
+    cached = Path(data.urls()[0].toLocalFile())
+    assert cached.is_file() and cached != source and not midi_path(cached).exists()
+    assert lane.section == Section(0.25, 0.75) and desk.last_take == source
+    assert list(tmp_path.glob("*.wav")) == [source]
+    desk.player.setPosition.assert_not_called()
+
+
+def test_click_inside_seeks_and_ruler_can_replace_the_marked_section(desk):
+    lane = desk.lane
+    lane.show_take([0.3], "demo.wav", 10)
+    lane.resize(1001, 200)
+    lane.set_marker(True)
+    seeks = QSignalSpy(lane.seek_requested)
+    drags = QSignalSpy(lane.drag_requested)
+    QTest.mouseClick(lane, Qt.MouseButton.LeftButton, pos=QPoint(400, 80))
+    assert seeks[0] == [0.4]
+    QTest.mousePress(lane, Qt.MouseButton.LeftButton, pos=QPoint(200, 8))
+    QTest.mouseMove(lane, QPoint(800, 8))
+    QTest.mouseRelease(lane, Qt.MouseButton.LeftButton, pos=QPoint(800, 8))
+    assert lane.section == Section(2, 8) and not drags
+
+
+def test_cancelled_drag_discards_only_its_cache_file(desk, tmp_path, monkeypatch):
+    drag = Mock()
+    drag.exec.return_value = Qt.DropAction.IgnoreAction
+    monkeypatch.setattr(app, "QDrag", lambda _: drag)
+    monkeypatch.setattr(QApplication, "mouseButtons", lambda: Qt.MouseButton.LeftButton)
+    desk.lane.show_take([0.3], "demo.wav", 1)
+    desk.lane.set_marker(True)
+    cached = tmp_path / "cancelled.wav"
+    cached.touch()
+    desk._drag_ready(desk.lane.section, cached, "")
+    drag.exec.assert_called_once()
+    assert not cached.exists() and desk.lane.section == Section(0, 1)
+
+
 def test_mark_at_playhead_preview_and_extract_new_take(desk, tmp_path, monkeypatch):
-    from PyQt6.QtTest import QSignalSpy
-    from fm1desk.takes import Section, list_takes
+    from fm1desk.takes import list_takes
 
     source = saved_take(tmp_path, "Riff")
     desk.last_take = source

@@ -81,6 +81,15 @@ The **▾** beside Keep turns the Rewind off (which deletes what it held) and se
 Drag a saved Take from the **Takes** list into an audio editor, a DAW or a folder to copy its WAV.
 Use **Ctrl-click** to select several Takes or **Shift-click** to select a range, then drag them together.
 
+For just the marked section, drag the highlighted waveform between **In** and **Out** into the
+other app. You can also drag the **Drag WAV** handle below the waveform, even for a very short
+selection. This shares only the marked audio and keeps your markers in place. No new Take is added.
+Click inside the highlight to seek, drag an edge to adjust it or drag on the ruler to mark a new section.
+
+FM1 Desk keeps these WAVs in `~/.cache/fm1-desk/sections/` and removes copies older than seven days
+on the next section drag. If your DAW links to files, use its option to copy the audio into your
+project so it stays available.
+
 To make an MP3, select one Take and click **Export MP3…** above the list, or right-click the Take
 and choose **Export MP3…**. Choose where to save it. The desk keeps recording while it exports.
 **Cancel export** discards the unfinished MP3. The original WAV and any MIDI file stay in place.

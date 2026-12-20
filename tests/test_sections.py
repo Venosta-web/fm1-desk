@@ -1,11 +1,12 @@
 import array
+import os
 import wave
 
 import mido
 import pytest
 
 from fm1desk.smf import midi_file_bytes, saved_bpm
-from fm1desk.takes import Section, Take, extract_section, list_takes, midi_path
+from fm1desk.takes import Section, Take, drag_section_wav, extract_section, list_takes, midi_path
 from fm1desk.waveform import beat_ticks, time_ticks
 
 
@@ -25,6 +26,28 @@ def test_section_copies_exact_stereo_frames_without_replacing_a_take(tmp_path):
         assert (wav.getframerate(), wav.getnchannels(), wav.getsampwidth()) == (44100, 2, 2)
         assert wav.getnframes() == 80000
         assert wav.readframes(80000) == frames[11 * 4:80011 * 4]
+
+
+def test_drag_wav_uses_only_marked_frames_and_does_not_need_midi(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    take = Take(tmp_path, 44100, 2)
+    frames = array.array("h", range(-16000, 16000)).tobytes() * 6
+    take.write(frames)
+    source = take.close()
+    midi_path(source).write_bytes(b"unreadable MIDI")
+    marked = Section(11 / 44100, 80011 / 44100)
+    audio = drag_section_wav(source, marked)
+    assert audio.parent == tmp_path / "cache" / "fm1-desk" / "sections"
+    assert [t.path for t in list_takes(tmp_path)] == [source]
+    with wave.open(str(audio)) as wav:
+        assert wav.getframerate() == 44100 and wav.getnchannels() == 2
+        assert wav.readframes(96000) == frames[11 * 4:80011 * 4]
+    other = drag_section_wav(source, Section(0, 0.1))
+    assert audio != other and audio.exists()
+    os.utime(audio, (1, 1))
+    with pytest.raises(ValueError):
+        drag_section_wav(source, Section(0, 10))
+    assert list(other.parent.iterdir()) == [other]  # expired and partial copies removed
 
 
 def test_midi_section_restores_held_notes_and_releases_at_out(tmp_path):

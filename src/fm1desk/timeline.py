@@ -2,7 +2,7 @@
 
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import (
-    QDoubleSpinBox, QHBoxLayout, QLabel, QPushButton, QScrollBar, QVBoxLayout, QWidget,
+    QApplication, QDoubleSpinBox, QHBoxLayout, QLabel, QPushButton, QScrollBar, QVBoxLayout, QWidget,
 )
 
 from .smf import DEFAULT_BPM
@@ -19,9 +19,39 @@ def _button(text: str, tip: str, slot) -> QPushButton:
     return button
 
 
+class SectionHandle(QLabel):
+    """A stable drag target even when the marked audio is only a few pixels wide."""
+
+    drag_requested = pyqtSignal()
+
+    def __init__(self) -> None:
+        super().__init__("⠿  Drag WAV")
+        self.setCursor(Qt.CursorShape.OpenHandCursor)
+        self.setToolTip("Drag the marked section into another app as a WAV")
+        self.setStyleSheet("""
+            QLabel { color: #88dfcc; padding: 3px 8px; border: 1px dashed #477c75; border-radius: 4px; }
+            QLabel:hover { background: #1f4a45; border-color: #88dfcc; }
+        """)
+        self._press = None
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._press = event.pos()
+
+    def mouseMoveEvent(self, event) -> None:
+        if (self._press is not None and event.buttons() & Qt.MouseButton.LeftButton
+                and (event.pos() - self._press).manhattanLength() >= QApplication.startDragDistance()):
+            self._press = None
+            self.drag_requested.emit()
+
+    def mouseReleaseEvent(self, event) -> None:
+        self._press = None
+
+
 class TakeTimeline(QWidget):
     extract_requested = pyqtSignal()
     mp3_requested = pyqtSignal()
+    drag_requested = pyqtSignal()
 
     def __init__(self) -> None:
         super().__init__()
@@ -73,6 +103,9 @@ class TakeTimeline(QWidget):
         self.length = QLabel()
         self.length.setStyleSheet("color: #a4afbe;")
         self.clear = _button("Clear", "Remove both markers (Esc)", self.wave.clear_section)
+        self.drag_handle = SectionHandle()
+        self.drag_handle.drag_requested.connect(self.drag_requested)
+        self.wave.drag_requested.connect(self.drag_requested)
         self.extract = _button("Extract Take", "Save the marked audio and MIDI as a new Take",
                                lambda: self.extract_requested.emit())
         self.extract.setObjectName("extract")
@@ -82,6 +115,7 @@ class TakeTimeline(QWidget):
         bar.addSpacing(4)
         bar.addWidget(self.length, 1)
         bar.addWidget(self.clear)
+        bar.addWidget(self.drag_handle)
         bar.addWidget(self.extract)
         bar.addWidget(self.mp3)
 
@@ -138,6 +172,7 @@ class TakeTimeline(QWidget):
         self.mark_out.setText(f"Out   {time_text(section.end)}" if section else "Set Out")
         self.length.setText(f"Length  {time_text(section.duration)}" if section else "Drag to mark a section")
         self.clear.setEnabled(section is not None)
+        self.drag_handle.setVisible(section is not None)
         self.extract.setText("Extracting…" if self._extracting else "Extract Take")
         self.extract.setEnabled(section is not None and not self._extracting)
         self.mp3.setEnabled(section is not None and not self._exporting)

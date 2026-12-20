@@ -7,7 +7,7 @@ from pathlib import Path
 
 from PyQt6.QtCore import QMimeData, QRectF, Qt, QUrl, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPen
-from PyQt6.QtWidgets import QLabel, QListWidget, QSizePolicy, QWidget
+from PyQt6.QtWidgets import QApplication, QLabel, QListWidget, QSizePolicy, QWidget
 
 from .smf import DEFAULT_BPM
 from .takes import Section
@@ -196,6 +196,7 @@ class WaveformView(QWidget):
 
     seek_requested = pyqtSignal(float)  # fraction of the full Take
     section_changed = pyqtSignal()
+    drag_requested = pyqtSignal()
     view_changed = pyqtSignal()
     cursor_changed = pyqtSignal(float)
     RULER = 26
@@ -222,7 +223,10 @@ class WaveformView(QWidget):
         self._peaks = []
         self.clear_section()
         self.set_view(0, seconds)
-        self.setToolTip("Click to seek, drag to mark a section, or scroll to zoom." if seconds else "")
+        self.setToolTip(
+            "Click to seek or drag to mark a section. Drag the highlighted audio into another app.\n"
+            "Drag on the ruler to mark a new section. Scroll to zoom." if seconds else ""
+        )
 
     def show_recording(self, columns: list[float]) -> None:
         self.show_take(columns, "Recording…")
@@ -322,12 +326,17 @@ class WaveformView(QWidget):
                 return b
         return None
 
+    def _inside_section(self, x: float, y: float) -> bool:
+        return (self.section is not None and self.RULER <= y < self.height() - self.FOOTER
+                and self.section.start < self._seconds(x) < self.section.end)
+
     def mousePressEvent(self, event) -> None:
         if not self.span or event.button() != Qt.MouseButton.LeftButton:
             return
         x, y = event.position().x(), event.position().y()
         handle = self._handle(x, y)
-        self._press_x = x
+        self._press = event.pos()
+        self._drag_audio = handle is None and self._inside_section(x, y)
         self._offset = 0
         self._dragged = handle is not None
         if handle is not None:
@@ -341,11 +350,21 @@ class WaveformView(QWidget):
         self._hover_x = x
         self.cursor_changed.emit(self.cursor_time())
         if self._anchor is None:
-            handle = self._handle(x, event.position().y())
-            self.setCursor(Qt.CursorShape.SizeHorCursor if handle is not None else
-                           Qt.CursorShape.CrossCursor if self.span else Qt.CursorShape.ArrowCursor)
+            y = event.position().y()
+            if self._handle(x, y) is not None:
+                self.setCursor(Qt.CursorShape.SizeHorCursor)
+            elif self._inside_section(x, y):
+                self.setCursor(Qt.CursorShape.OpenHandCursor)
+            else:
+                self.setCursor(Qt.CursorShape.CrossCursor if self.span else Qt.CursorShape.ArrowCursor)
             return
-        if self._dragged or abs(x - self._press_x) >= 3:
+        if self._drag_audio:
+            if (event.buttons() & Qt.MouseButton.LeftButton
+                    and (event.pos() - self._press).manhattanLength() >= QApplication.startDragDistance()):
+                self._anchor = None  # The native drag can consume the release.
+                self.drag_requested.emit()
+            return
+        if self._dragged or abs(x - self._press.x()) >= 3:
             self._dragged = True
             t = self._snap_time(self._seconds(x - self._offset))
             if t != self._anchor:
